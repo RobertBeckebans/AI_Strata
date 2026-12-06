@@ -20,6 +20,8 @@
 
 ## Recommended Model Packs
 
+For **Windows on Radeon AI PRO R9700**, see [the local HIP setup and portable runtime](R9700-FORK-START.txt). The Radeon package contains GSQ, CPU vision and MTP in one relocatable `deploy/` folder; [download records](downloads.md) list the model sources. The CUDA-specific optimizations described below do not all apply to this backend.
+
 This fork ships native `sm_86` `IQ2/IQ3` GSQ-RCO kernels, DFlash 2 `--q4_0-selector`, and default-on runtime control vectors — giving peak speed and full 256K `int8` KV with our ready-to-run packs:
 
 | Pack on Hugging Face | Best For | GPU Size | Solo 1×3090 | 256K on 1×3090 | Batch 2×3090 |

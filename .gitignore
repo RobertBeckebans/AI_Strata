@@ -127,3 +127,10 @@ node_modules/
 
 # scratch folder of local audit scripts (never committed)
 _tmp_audit/
+
+# Local R9700 installation, downloaded engines and prepared model files
+/.strata-local/
+
+# Portable runtime payload and distribution archives are generated locally.
+/deploy/
+/dist/
