@@ -51,7 +51,7 @@ def main():
         'lib_dirs': [str(rocm / 'bin')],
         'env': {'HIP_PATH': str(rocm), 'ROCM_PATH': str(rocm), 'HIP_VISIBLE_DEVICES': '0'},
         'host': '127.0.0.1', 'port': 8081, 'parallel': 1,
-        'thinking': 'off', 'effort': 'off', 'drafting': 'mtp',
+        'thinking': 'on', 'effort': 'high', 'drafting': 'mtp',
         'open_browser': False, 'log': str(LOCAL / 'fork-gsq.engine.log'),
         'args': ['--pack', str(PACK), '--native', str(TRUNK), '--native-dense-gguf', str(TRUNK),
                  '--ple-gguf', str(ple), '--expert-profile', str(PROFILE), '--expert-cache', 'auto',

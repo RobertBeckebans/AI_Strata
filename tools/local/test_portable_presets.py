@@ -87,12 +87,14 @@ class PresetTests(unittest.TestCase):
         self.assertEqual(base['args'], ['--max-context', '131072', '--prefill', '4096'])
         for config_path in (self.root / 'configs').glob('gsq-*.json'):
             cfg = json.loads(config_path.read_text())
-            size = int(config_path.stem.rsplit('-', 1)[1][:-1])
+            label = config_path.stem.rsplit('-', 1)[1]
+            expected_tokens = {'128k': 131072, '256k': 262144, '512k': 524288,
+                               '640k': 655360, '768k': 786432, '1m': 1048576}
             flags = dict(zip(cfg['args'][::2], cfg['args'][1::2]))
-            self.assertEqual(int(flags['--max-context']), size * 1024)
+            self.assertEqual(int(flags['--max-context']), expected_tokens[label])
             suffix = config_path.stem.removeprefix('gsq-')
             variant = '16gb-' if suffix.startswith('16gb-') else ''
-            name = f'qwen4-35b-a3b-gsq-{variant}mtp-{size}k'
+            name = f'qwen4-35b-a3b-gsq-{variant}mtp-{label}'
             for ext in ('bat', 'sh'):
                 script = (self.root / f'{name}.{ext}').read_text()
                 self.assertIn(f'--preset {config_path.stem}', script)
@@ -102,7 +104,7 @@ class PresetTests(unittest.TestCase):
             if variant:
                 self.assertEqual(flags['--kv-resident'], '20480')
                 self.assertEqual(flags['--conversation-cache-mib'], '0')
-        self.assertEqual(len(list((self.root / 'configs').glob('gsq-*.json'))), 8)
+        self.assertEqual(len(list((self.root / 'configs').glob('gsq-*.json'))), 12)
 
 
 if __name__ == '__main__':

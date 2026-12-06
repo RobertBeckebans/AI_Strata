@@ -131,8 +131,15 @@ _tmp_audit/
 # Local R9700 installation, downloaded engines and prepared model files
 /.strata-local/
 
-# Portable runtime payload and distribution archives are generated locally.
-/deploy/
+# Keep portable launch configs, scripts and instructions in Git; generate the payload locally.
+/deploy/*
+!/deploy/configs/
+/deploy/configs/*
+!/deploy/configs/*.json
+!/deploy/*.bat
+!/deploy/*.sh
+!/deploy/README.txt
+!/deploy/DOWNLOADS.md
 /dist/
 /strata-*.zstd.zip
 /strata-*.tmp

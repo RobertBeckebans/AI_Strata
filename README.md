@@ -6,7 +6,7 @@ This repository builds on [Niko1221/Strata](https://github.com/Niko1221/Strata) 
 
 ## Radeon portable runtime (Windows)
 
-The prepared `deploy/` folder contains the HIP engine, AMD libraries, `uv.exe`, private Python, the Python server, model weights, the n-gram table, CPU vision and MTP. Runtime files and model weights are generated locally and are not included in the Git checkout.
+The prepared `deploy/` folder contains the HIP engine, AMD libraries, `uv.exe`, private Python, the Python server, model weights, the n-gram table, CPU vision and MTP. Launch configurations, `.bat`/`.sh` starters and instructions under `deploy/` are tracked in Git. Binaries, Python/server payload, models, the generated manifest and runtime state are assembled locally and excluded from Git. A fresh checkout contains the launch files but still needs the runtime payload before they can run.
 
 Start with `deploy\START.bat`, then open **http://127.0.0.1:8081/**. The OpenAI-compatible API is at **http://127.0.0.1:8081/v1**. The server listens locally without an API key and keeps running after the start window closes.
 
@@ -21,7 +21,7 @@ All portable `.bat` and `.sh` launchers use **`uv run` offline** with the bundle
 
 ### Context profiles
 
-Replace `<context>` with `128k`, `256k`, `512k` or `640k`:
+Replace `<context>` with `128k`, `256k`, `512k`, `640k`, `768k` or `1m`. The two largest limits are 786432 and 1048576 tokens; `1m` reaches the context limit declared in this model's metadata.
 
 | Profile | Launcher in `deploy/` | Settings |
 |---|---|---|
@@ -100,14 +100,14 @@ The local checks were run on **2026-12-06**, using a **Radeon AI PRO R9700 32 GB
 | Check | Result |
 |---|---|
 | HIP engine and CPU image encoder | Built successfully; device self-test passed |
-| Eight context profiles | Started, reported the requested limits and answered a short arithmetic prompt correctly |
-| Vision with both 640K profiles | Identified all four image quadrants correctly |
-| `.bat` and `.sh` launchers | All eight pairs resolved to identical configurations |
+| Twelve context profiles | Started, reported the requested limits and answered a short arithmetic prompt correctly |
+| Vision with 640K, 768K and 1M in both VRAM tiers | Identified all four image quadrants correctly |
+| `.bat` and `.sh` launchers | All twelve pairs resolved to identical configurations |
 | uv portability | Startup worked without system Python or uv on PATH; a moved Python copy also passed |
-| Current uv package integrity | All 3836 manifested files passed SHA-256 verification |
+| Current uv package integrity | All 3848 manifested files passed SHA-256 verification |
 | Automatic tool calls | A known prompt-dependent malformed-XML case remains |
 
-These are functional checks, not a comparative performance or model-quality benchmark. Full-length 128K/256K/512K/640K prompts, physical 16 GB cards, another PC, an actual USB drive, sustained load and NVIDIA CUDA execution have not been tested in this setup.
+These are functional checks, not a comparative performance or model-quality benchmark. Full-length 128K/256K/512K/640K/768K/1M prompts, physical 16 GB cards, another PC, an actual USB drive, sustained load and NVIDIA CUDA execution have not been tested in this setup.
 
 The [R9700 guide](R9700-FORK-START.txt) records the test conditions, local evidence paths, known tool-call behavior and commands for repeating the checks.
 

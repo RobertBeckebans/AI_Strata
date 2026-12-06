@@ -1,0 +1,62 @@
+{
+  "exe": "bin/strata.exe",
+  "cwd": "runtime/app",
+  "tokenizer": "models/qwen4-gsq/pack/tokenizer",
+  "model_name": "qwen4-35b-a3b-gsq-rco-iq3_xxs-fork",
+  "arch": "qwen4exp_q4_lite",
+  "backend": "hip",
+  "gpu": 0,
+  "lib_dirs": [
+    "bin/rocm/bin"
+  ],
+  "env": {
+    "HIP_PATH": "bin/rocm",
+    "ROCM_PATH": "bin/rocm",
+    "HIP_VISIBLE_DEVICES": "0"
+  },
+  "host": "127.0.0.1",
+  "port": 8081,
+  "parallel": 1,
+  "thinking": "on",
+  "effort": "high",
+  "drafting": "mtp",
+  "open_browser": false,
+  "args": [
+    "--pack",
+    "models/qwen4-gsq/pack",
+    "--native",
+    "models/qwen4-gsq/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS.gguf",
+    "--native-dense-gguf",
+    "models/qwen4-gsq/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS.gguf",
+    "--ple-gguf",
+    "models/qwen4-gsq/Qwen4-35B-A3B-ngram-Q8_0.gguf",
+    "--expert-profile",
+    "models/qwen4-gsq/expert-profile.bin",
+    "--expert-cache",
+    "auto",
+    "--prefill",
+    "4096",
+    "--vram-reserve-mib",
+    "512",
+    "--max-context",
+    "786432",
+    "--kv",
+    "int8",
+    "--kv-resident",
+    "32768",
+    "--mtp",
+    "models/qwen4-gsq/mtp",
+    "--spec",
+    "3",
+    "--spec-min-p",
+    "0.5"
+  ],
+  "vision": {
+    "exe": "bin/strata-vision.exe",
+    "mmproj": "models/qwen4-gsq/Qwen4-35B-A3B-mmproj-F16.gguf",
+    "model": "models/qwen4-gsq/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS.gguf",
+    "gpu": false,
+    "max_tokens": 1024,
+    "threads": 16
+  }
+}

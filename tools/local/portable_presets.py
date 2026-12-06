@@ -5,7 +5,8 @@ import copy
 import json
 from pathlib import Path
 
-CONTEXTS = (128, 256, 512, 640)
+CONTEXTS = {'128k': 131072, '256k': 262144, '512k': 524288,
+            '640k': 655360, '768k': 786432, '1m': 1048576}
 
 
 def set_flag(config: dict, flag: str, value: str) -> None:
@@ -46,18 +47,18 @@ def write_presets(output: Path, base: dict) -> None:
     (output / 'configs').mkdir(parents=True, exist_ok=True)
     (output / 'configs/gsq.json').write_text(json.dumps(base, indent=2) + '\n', encoding='utf-8')
     for small in (False, True):
-        for size in CONTEXTS:
+        for label, tokens in CONTEXTS.items():
             config = copy.deepcopy(base)
-            set_flag(config, '--max-context', str(size * 1024))
+            set_flag(config, '--max-context', str(tokens))
             if small:
                 set_flag(config, '--prefill', '1024')
                 set_flag(config, '--kv-resident', '20480')
                 set_flag(config, '--vram-reserve-mib', '1536')
                 set_flag(config, '--conversation-cache-mib', '0')
             variant = '16gb-' if small else ''
-            preset = f'gsq-{variant}{size}k'
+            preset = f'gsq-{variant}{label}'
             (output / 'configs' / f'{preset}.json').write_text(
                 json.dumps(config, indent=2) + '\n', encoding='utf-8')
-            write_starters(output, f'qwen4-35b-a3b-gsq-{variant}mtp-{size}k', f'start --preset {preset}')
+            write_starters(output, f'qwen4-35b-a3b-gsq-{variant}mtp-{label}', f'start --preset {preset}')
     for action in ('start', 'stop', 'status', 'check'):
         write_starters(output, action.upper(), action)

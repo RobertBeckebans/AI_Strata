@@ -46,8 +46,9 @@ def configure_environment() -> None:
 
 
 def resolve_config(preset: str = 'gsq') -> dict:
-    if preset not in {'gsq', *[f'gsq-{size}k' for size in (128, 256, 512, 640)],
-                      *[f'gsq-16gb-{size}k' for size in (128, 256, 512, 640)]}:
+    contexts = ('128k', '256k', '512k', '640k', '768k', '1m')
+    if preset not in {'gsq', *[f'gsq-{label}' for label in contexts],
+                      *[f'gsq-16gb-{label}' for label in contexts]}:
         raise ValueError(f'Unknown preset: {preset}')
     cfg = json.loads((ROOT / 'configs' / f'{preset}.json').read_text(encoding='utf-8'))
     for key in ('exe', 'cwd', 'tokenizer'):

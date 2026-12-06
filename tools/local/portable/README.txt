@@ -33,6 +33,8 @@ Choose a named starter for a different maximum context:
   qwen4-35b-a3b-gsq-mtp-256k.bat       262144 tokens
   qwen4-35b-a3b-gsq-mtp-512k.bat       524288 tokens
   qwen4-35b-a3b-gsq-mtp-640k.bat       655360 tokens
+  qwen4-35b-a3b-gsq-mtp-768k.bat       786432 tokens
+  qwen4-35b-a3b-gsq-mtp-1m.bat        1048576 tokens
 
 Each also has a 16 GB variant, for example:
   qwen4-35b-a3b-gsq-16gb-mtp-640k.bat
@@ -50,11 +52,12 @@ settings; they have not been tested on a physical 16 GB card.
 Use 64 GB system RAM as the starting target. Large contexts keep KV in
 system RAM and can increase memory use and latency substantially.
 The model declares a 1048576-token context limit. Full-length prompts at
-128K, 256K, 512K and 640K have not been validated here.
+128K, 256K, 512K, 640K, 768K and 1M have not been validated here.
 
-Validation on 2026-12-06: all eight profiles started on the 32 GB R9700
+Validation on 2026-12-06: all twelve profiles started on the 32 GB R9700
 with 64 GB system RAM, reported the requested context limit, and answered
-a short arithmetic prompt correctly. Both 640K profiles also identified
+a short arithmetic prompt correctly. The 640K, 768K and 1M profiles in
+both VRAM tiers also identified
 four image quadrants correctly. All .bat/.sh pairs resolved to identical
 configs when run from another working directory. This does not establish
 16 GB hardware compatibility or quality at the full context limits.

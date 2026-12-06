@@ -27,10 +27,10 @@ interpreter. uv's cache stays under deploy/state/uv-cache.
 
 Context profiles
 ----------------
-Standard: deploy\qwen4-35b-a3b-gsq-mtp-{128,256,512,640}k.bat
-16 GB:    deploy\qwen4-35b-a3b-gsq-16gb-mtp-{128,256,512,640}k.bat
-The braces above stand for four separate files in each group.
-Limits are 131072, 262144, 524288 and 655360 tokens respectively.
+Standard: deploy\qwen4-35b-a3b-gsq-mtp-<context>.bat
+16 GB:    deploy\qwen4-35b-a3b-gsq-16gb-mtp-<context>.bat
+Replace <context> with 128k, 256k, 512k, 640k, 768k or 1m.
+Limits are 131072, 262144, 524288, 655360, 786432 and 1048576 tokens.
 Each launcher also has a .sh counterpart for Git Bash on Windows.
 This package contains Windows gfx1201 binaries, not a native Linux runtime
 or an engine for every 16 GB graphics card.
@@ -92,7 +92,7 @@ Default model configuration
 Qwen4-35B-A3B GSQ-RCO-IQ3_XXS with native quantized experts.
 HIP gfx1201, q4_lite, GPU 0, one concurrent chat.
 131072-token maximum context, int8 KV, 32768 GPU-resident KV tokens.
-MTP with --spec 3; thinking disabled by default.
+MTP with --spec 3; thinking on by default (effort high).
 CPU image encoder: 16 threads, up to 1024 image tokens.
 Language processing, including image embeddings, runs on the GPU.
 The model metadata declares a 1048576-token context limit; this does not
@@ -168,18 +168,21 @@ The earlier test archives have been removed; run zip_deploy.bat to
 package the current uv-based deploy/ folder.
 
 Context profiles and uv:
-- All eight profiles started and reported the requested context limit.
-- Short arithmetic passed in all profiles; both 640K profiles passed vision.
-- All eight .bat/.sh pairs resolved to identical configurations.
+- All twelve profiles started and reported the requested context limit.
+- Short arithmetic passed in all profiles; 640K, 768K and 1M profiles in
+  both VRAM tiers passed the image-quadrant check.
+- All twelve .bat/.sh pairs resolved to identical configurations.
 - Eight CPU tests for profile switching, error handling and launchers passed.
 - uv 0.9.28 with CPython 3.12.15 audited all 25 locked packages.
 - Launchers worked without system Python or uv on PATH, including a moved
   Python copy in a path with spaces. Text and vision passed after restart.
-- CHECK.bat verified all 3836 files of the uv-based payload.
+- CHECK.bat verified all 3848 files of the uv-based payload, including
+  the 768K and 1M profiles.
 Evidence: .strata-local\portable-presets-check.json, portable-uv-check.json
-and portable-uv-inference.json.
+and portable-uv-inference.json. The 768K/1M results are recorded in
+.strata-local\large-context-check.json.
 
-Not tested: full 128K/256K/512K/640K prompts, a physical 16 GB GPU, another
+Not tested: full 128K/256K/512K/640K/768K/1M prompts, a physical 16 GB GPU, another
 PC, an actual USB drive, OCR/documents, video, sustained load, CUDA/SYCL
 builds, Qwen4 DFlash2 on this Radeon package or a GSQ comparison benchmark.
 GPU vision is not enabled. The inherited CUDA benchmarks are not R9700 results.
