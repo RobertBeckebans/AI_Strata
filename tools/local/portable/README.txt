@@ -16,24 +16,70 @@ AMD display driver, and sufficient RAM. This configuration was prepared
 on a 32 GB R9700 with 64 GB system RAM. Other cards have not been tested.
 No installed Python, Visual Studio, ROCm SDK or source checkout is needed.
 Startup does not download or install anything.
+uv.exe is included in bin/. All .bat and .sh starters use uv run with the
+bundled Python explicitly selected, network access disabled, and Python
+downloads disabled. A system uv or Python installation is not needed.
+The build uses uv pip sync against runtime/requirements.lock (fixed
+versions and wheel hashes). Packages are already present when shipped.
+Python remains necessary: uv manages and launches it, rather than replacing
+the interpreter. The detached server uses that same bundled interpreter.
+uv's cache stays under state/uv-cache and is excluded from ZIP archives.
 
-The configuration enables GSQ-RCO-IQ3_XXS, CPU vision, MTP and int8 KV.
-128K context is configured; a full 128K prompt has not been validated.
+All profiles enable GSQ-RCO-IQ3_XXS, CPU vision, MTP and int8 KV.
+START.bat selects the original 128K configuration in configs/gsq.json.
+Choose a named starter for a different maximum context:
+
+  qwen4-35b-a3b-gsq-mtp-128k.bat       131072 tokens
+  qwen4-35b-a3b-gsq-mtp-256k.bat       262144 tokens
+  qwen4-35b-a3b-gsq-mtp-512k.bat       524288 tokens
+  qwen4-35b-a3b-gsq-mtp-640k.bat       655360 tokens
+
+Each also has a 16 GB variant, for example:
+  qwen4-35b-a3b-gsq-16gb-mtp-640k.bat
+
+Every starter and START/STOP/STATUS/CHECK has a matching .sh for Git Bash
+on Windows. Run it with bash from any working directory. This bundle
+contains Windows executables for gfx1201, not a native Linux runtime or
+an engine for every 16 GB GPU. Other architectures need a matching build.
+
+The 16 GB profiles reduce prefill from 4096 to 1024 tokens, keep 20480
+instead of 32768 KV tokens on the GPU, reserve 1536 instead of 512 MiB
+of VRAM, and disable the conversation cache. Expert caching adapts to
+available VRAM. CPU vision stays enabled. These are conservative starting
+settings; they have not been tested on a physical 16 GB card.
+Use 64 GB system RAM as the starting target. Large contexts keep KV in
+system RAM and can increase memory use and latency substantially.
+The model declares a 1048576-token context limit. Full-length prompts at
+128K, 256K, 512K and 640K have not been validated here.
+
+Validation on 2026-12-06: all eight profiles started on the 32 GB R9700
+with 64 GB system RAM, reported the requested context limit, and answered
+a short arithmetic prompt correctly. Both 640K profiles also identified
+four image quadrants correctly. All .bat/.sh pairs resolved to identical
+configs when run from another working directory. This does not establish
+16 GB hardware compatibility or quality at the full context limits.
+
+Starting another profile restarts only this folder's managed server.
+Wait for active requests to finish before changing profiles. A failed
+restart uses the runtime's rollback mechanism. Starting the same config
+again leaves a ready server running. Add --plan --json to any starter
+to inspect its resolved config without starting or stopping a server.
+
 The image encoder uses 16 CPU threads and up to 1024 image tokens.
 The server listens on 127.0.0.1:8081 only, without an API key.
 Automatic tool calls can produce malformed XML for some prompts.
 
-Edit configs/gsq.json while the server is stopped. All file paths in
+Edit the selected file in configs/ while the server is stopped. All file paths in
 that template are relative to this folder. START.bat resolves them for
 the current location; no drive letter needs editing after extraction.
 Changing a bundled configuration intentionally changes its manifest hash.
 
-bin/          Engine, CPU image encoder, AMD libraries and license notices
+bin/          uv, engine, CPU image encoder, AMD libraries and license notices
 runtime/      Private Python and the matching Strata server/terminal code
 models/       Prepared GSQ model, PLE table, projector, pack and MTP runtime
-configs/      Relative launch configuration
+configs/      Relative launch configurations for each context and VRAM tier
 state/        Generated profiles, process state, cache and logs
-downloads.md  Model sources and preparation details
+DOWNLOADS.md  Model sources and preparation details
 manifest.json File sizes, SHA-256 hashes and build provenance
 
 state/ is created at first start and is not included in the release ZIP.

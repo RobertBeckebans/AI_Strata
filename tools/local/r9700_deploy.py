@@ -5,10 +5,13 @@ import argparse
 import hashlib
 import importlib.util
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
 import sys
+
+from portable_presets import write_presets
 
 ROOT = Path(__file__).resolve().parents[2]
 LOCAL = ROOT / '.strata-local'
@@ -27,6 +30,22 @@ def copy_file(source: Path, destination: Path) -> None:
 
 def copy_tree(source: Path, destination: Path, ignore=None) -> None:
     shutil.copytree(source, destination, dirs_exist_ok=True, copy_function=copy_file, ignore=ignore)
+
+
+def stage_uv(output: Path, uv: Path) -> None:
+    copy_file(uv, output / 'bin/uv.exe')
+    copy_file(ROOT / 'tools/packaging/locks/runtime-windows-x86_64-cp312.txt',
+              output / 'runtime/requirements.lock')
+    for name in ('LICENSE-MIT', 'LICENSE-APACHE'):
+        copy_file(TEMPLATES / 'uv' / name, output / 'bin/licenses/uv' / name)
+    env = {**os.environ, 'UV_CACHE_DIR': str(LOCAL / 'uv-cache'),
+           'PYTHONNOUSERSITE': '1', 'PYTHONDONTWRITEBYTECODE': '1'}
+    for key in ('PYTHONHOME', 'PYTHONPATH', 'VIRTUAL_ENV'):
+        env.pop(key, None)
+    subprocess.run([str(output / 'bin/uv.exe'), 'pip', 'sync', '--offline', '--no-config',
+                    '--no-python-downloads', '--python', str(output / 'runtime/python/python.exe'),
+                    '--require-hashes', '--only-binary', ':all:', '--strict',
+                    str(output / 'runtime/requirements.lock')], check=True, env=env)
 
 
 def write_manifest(output: Path, commit: str) -> None:
@@ -51,13 +70,17 @@ def write_manifest(output: Path, commit: str) -> None:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--out', type=Path, default=ROOT / 'deploy')
+    parser.add_argument('--uv', type=Path, help='uv executable to include; defaults to uv on PATH')
     parser.add_argument('--refresh-manifest', action='store_true', help='rehash an existing stopped bundle after intentional changes')
     args = parser.parse_args()
     output = args.out.resolve()
     if output == ROOT or not output.is_relative_to(ROOT):
         raise SystemExit('The staging folder must be a child of this checkout.')
     if args.refresh_manifest:
-        status = subprocess.run([str(output / 'runtime/python/python.exe'), '-B',
+        status = subprocess.run([str(output / 'bin/uv.exe'), 'run', '--offline', '--no-config',
+                                 '--no-project', '--no-env-file', '--no-python-downloads',
+                                 '--cache-dir', str(LOCAL / 'uv-cache'),
+                                 '--python', str(output / 'runtime/python/python.exe'), 'python', '-B',
                                  str(output / 'runtime/portable.py'), 'status', '--json'],
                                 check=True, capture_output=True, text=True)
         if json.loads(status.stdout).get('state') != 'stopped':
@@ -66,6 +89,9 @@ def main() -> int:
         return 0
     if (output / 'state').exists():
         raise SystemExit('Refusing to overwrite a used runtime folder. Stage to a fresh folder instead.')
+    uv = shutil.which(str(args.uv or 'uv')) or args.uv
+    if not uv or not Path(uv).is_file():
+        raise SystemExit('uv is required to assemble the runtime. Put uv on PATH or pass --uv PATH.')
     engine = LOCAL / 'portable-engine/strata-windows-x64-hip'
     if not (engine / 'strata.exe').is_file():
         raise SystemExit('Package the HIP engine first (see BUILD-PORTABLE-R9700.cmd).')
@@ -87,6 +113,7 @@ def main() -> int:
     commit = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip()
     (app / 'COMMIT').write_text(commit + '\n', encoding='utf-8')
     copy_tree(LOCAL / 'terminal/current/python', output / 'runtime/python', shutil.ignore_patterns('__pycache__', '*.pyc'))
+    stage_uv(output, Path(uv).resolve())
     copy_file(TEMPLATES / 'portable.py', output / 'runtime/portable.py')
 
     model = output / 'models/qwen4-gsq'
@@ -119,17 +146,8 @@ def main() -> int:
             cfg['args'][i + 1] = 'models/qwen4-gsq/' + paths[arg]
     cfg['vision'].update(exe='bin/strata-vision.exe', model='models/qwen4-gsq/' + MODEL_NAME,
                          mmproj='models/qwen4-gsq/Qwen4-35B-A3B-mmproj-F16.gguf')
-    (output / 'configs').mkdir(exist_ok=True)
-    (output / 'configs/gsq.json').write_text(json.dumps(cfg, indent=2) + '\n', encoding='utf-8')
-    for action in ('start', 'stop', 'status', 'check'):
-        script = ('@echo off\nsetlocal EnableExtensions DisableDelayedExpansion\n'
-                  'set "PYTHONHOME="\nset "PYTHONPATH="\nset "PYTHONNOUSERSITE=1"\n'
-                  'set "PYTHONDONTWRITEBYTECODE=1"\n'
-                  f'"%~dp0runtime\\python\\python.exe" -B "%~dp0runtime\\portable.py" {action} %*\n'
-                  'set "STRATA_RESULT=%errorlevel%"\n'
-                  'if not "%STRATA_RESULT%"=="0" if "%~1"=="" pause\nexit /b %STRATA_RESULT%\n')
-        (output / f'{action.upper()}.bat').write_text(script, encoding='ascii', newline='\r\n')
-    for name in ('README.txt', 'downloads.md'):
+    write_presets(output, cfg)
+    for name in ('README.txt', 'DOWNLOADS.md'):
         copy_file(TEMPLATES / name, output / name)
     for name in ('LICENSE', 'NOTICE'):
         if (ROOT / name).is_file():

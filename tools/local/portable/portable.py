@@ -45,8 +45,11 @@ def configure_environment() -> None:
     os.chdir(APP)
 
 
-def resolve_config() -> dict:
-    cfg = json.loads((ROOT / 'configs/gsq.json').read_text(encoding='utf-8'))
+def resolve_config(preset: str = 'gsq') -> dict:
+    if preset not in {'gsq', *[f'gsq-{size}k' for size in (128, 256, 512, 640)],
+                      *[f'gsq-16gb-{size}k' for size in (128, 256, 512, 640)]}:
+        raise ValueError(f'Unknown preset: {preset}')
+    cfg = json.loads((ROOT / 'configs' / f'{preset}.json').read_text(encoding='utf-8'))
     for key in ('exe', 'cwd', 'tokenizer'):
         cfg[key] = bundle_path(cfg[key])
     cfg['lib_dirs'] = [bundle_path(path) for path in cfg['lib_dirs']]
@@ -62,6 +65,42 @@ def resolve_config() -> dict:
         if not Path(path).exists():
             raise FileNotFoundError(f'Bundle file is missing: {path}')
     return cfg
+
+
+def start_config(cfg: dict, profiles, runtime) -> dict:
+    current = runtime.status(PROFILE)
+    config_path = STATE / 'gsq.json'
+    previous = config_path.read_bytes() if config_path.exists() else None
+    if current.get('generation_ready') and previous is not None:
+        if json.loads(previous) == cfg:
+            return current
+    elif current.get('state') not in ('stopped', 'stale'):
+        raise RuntimeError('This bundle is busy. Wait for startup or use STOP.bat.')
+    config_path.write_text(json.dumps(cfg, indent=2) + '\n', encoding='utf-8')
+    try:
+        if current.get('generation_ready'):
+            # A previous failed launch may have restored a private rollback snapshot.
+            plan = runtime.plan_restart(PROFILE, allow_source_migration=True, allow_source_switch=True)
+            if not plan.get('ok'):
+                raise RuntimeError(f'Cannot switch preset: {plan.get("error", "preflight failed")}')
+            result = runtime.restart(
+                PROFILE, timeout=1000, startup_wait=300, allow_source_migration=True,
+                allow_source_switch=True,
+                expected_source_sha256=plan['candidate_source_sha256'],
+                expected_owner_id=current['owner_id'],
+                expected_instance_id=current['instance_id'])
+        else:
+            if not (STATE / 'profiles' / f'{PROFILE}.json').exists():
+                profiles.create(PROFILE, str(config_path))
+            result = runtime.start(PROFILE, wait=300)
+        if not result.get('ok') or not result.get('generation_ready'):
+            if previous is not None:
+                config_path.write_bytes(previous)
+        return result
+    except Exception:
+        if previous is not None:
+            config_path.write_bytes(previous)
+        raise
 
 
 def verify_files() -> dict:
@@ -81,35 +120,29 @@ def verify_files() -> dict:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('action', choices=('start', 'stop', 'status', 'check'))
+    parser.add_argument('action', choices=('start', 'stop', 'status', 'check', 'plan'))
+    parser.add_argument('--preset', default='gsq')
+    parser.add_argument('--plan', action='store_true', help='show the selected config without starting or stopping a server')
     parser.add_argument('--json', action='store_true')
     args = parser.parse_args()
     configure_environment()
     try:
         from strata_control import profiles, runtime
-        if args.action == 'check':
+        if args.action == 'plan' or args.plan:
+            result = {'ok': True, 'preset': args.preset, 'config': resolve_config(args.preset)}
+        elif args.action == 'check':
             result = verify_files()
         elif args.action == 'status':
             result = runtime.status(PROFILE)
         elif args.action == 'stop':
             result = runtime.stop(PROFILE)
         else:
-            current = runtime.status(PROFILE)
-            if current.get('generation_ready'):
-                result = current
-            else:
-                if current.get('state') not in ('stopped', 'stale'):
-                    raise RuntimeError('This bundle is already starting or needs STOP.bat before another start.')
-                cfg = resolve_config()
-                config_path = STATE / 'gsq.json'
-                config_path.write_text(json.dumps(cfg, indent=2) + '\n', encoding='utf-8')
-                if not (STATE / 'profiles' / f'{PROFILE}.json').exists():
-                    profiles.create(PROFILE, str(config_path))
-                result = runtime.start(PROFILE, wait=300)
+            result = start_config(resolve_config(args.preset), profiles, runtime)
         if args.json:
             print(json.dumps(result, ensure_ascii=True))
         elif args.action == 'start' and result.get('generation_ready'):
             print('GSQ with CPU vision and MTP is ready.')
+            print('Profile: ' + args.preset)
             print('Chat: ' + result['api_url'])
             print('The server keeps running after this window closes. Use STOP.bat before moving the folder.')
         else:

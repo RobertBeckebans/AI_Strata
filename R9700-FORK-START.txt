@@ -1,144 +1,210 @@
-Strata-Fork: GSQ und Vision auf der Radeon AI PRO R9700
-====================================================
+Strata fork: GSQ and vision on Radeon AI PRO R9700
+================================================
 
-Der portable Laufzeitordner ist deploy/. Er enthaelt Engine, AMD-Laufzeit,
-Python, Server, vorbereitete GSQ-Gewichte, Vision, MTP und Startkonfiguration.
-Direkt starten: deploy\START.bat; stoppen: deploy\STOP.bat.
-Die folgenden Start-/Stop-/Statusdateien im Projekt leiten auf deploy/ um,
-wenn der Ordner vorhanden ist. Die Quellcode-Einrichtung steht unten.
-
-Weitergeben: den gesamten deploy/-Ordner kopieren oder das mit
-ZIP-PORTABLE-R9700.ps1 erstellte dist\Strata-R9700-GSQ-*.zstd.zip entpacken.
-Zstandard-ZIP braucht einen kompatiblen Entpacker, z.B. 7-Zip-Zstandard.
-Vor Kopieren oder Abziehen des Laufwerks den Server stoppen. Die englische
-Anleitung und Modellquellen stehen in deploy\README.txt und downloads.md.
-Der Zielrechner braucht Windows x64 und einen passenden AMD-Grafiktreiber;
-kein Python, SDK, Compiler oder Quellcode-Checkout ist erforderlich.
-
-Paket erneut zusammenstellen: BUILD-PORTABLE-R9700.cmd --out deploy-new
-Das Skript verwendet vorhandene Builds und Modellvorbereitungen; es
-ueberschreibt keinen Laufzeitordner, der bereits state/ enthaelt.
-ZIP erstellen: powershell -File .\ZIP-PORTABLE-R9700.ps1
-Das Archiv enthaelt nur die Dateien aus manifest.json, keine Sitzungen,
-Prozesszustaende, Logs oder Caches. Alle Paketdateien pruefen: deploy\CHECK.bat.
-Nach absichtlichen Aenderungen am gestoppten Paket die Pruefsummen erneuern:
-  .\.strata-local\terminal\current\python\python.exe tools\local\r9700_deploy.py --refresh-manifest
-
-Portable Abnahme am 06.12.2026:
-- Archiv mit installiertem 7-Zip 24.09 ZS v1.5.7 erstellt; ZIP64/Zstandard.
-- Archivtest und vollstaendiges Entpacken erfolgreich.
-- Alle 3804 Nutzdateien in der entpackten Kopie per SHA-256 bestaetigt.
-- Start aus einem anderen Verzeichnis mit Leerzeichen, Arbeitsverzeichnis
-  im Temp-Ordner; PATH nur Windows-Verzeichnisse, HIP_PATH/ROCM_PATH leer.
-- Python, Engine, Vision und AMD-Bibliotheken aus der entpackten Kopie
-  geladen; Text, Rechnen und Bildquadranten erfolgreich.
-- Der bekannte fehlerhafte automatische Tool-Aufruf bleibt reproduzierbar.
-- Kein Test auf einem zweiten PC oder einem echten USB-Laufwerk.
-Belege: .strata-local\portable-extracted-*.json und portable-archive.log.
-
-Start:  START-FORK-GSQ-R9700.bat
-Status: STATUS-FORK-GSQ-R9700.bat
-Stop:   STOP-FORK-GSQ-R9700.bat
+Portable runtime
+----------------
+deploy/ contains the engine, AMD libraries, uv, private Python, server,
+prepared GSQ weights, CPU vision, MTP and launch configurations.
+Start:  deploy\START.bat or a context-specific launcher in deploy\
+Status: deploy\STATUS.bat
+Stop:   deploy\STOP.bat
+Check:  deploy\CHECK.bat
 
 Chat:          http://127.0.0.1:8081/
-OpenAI-API:    http://127.0.0.1:8081/v1
-API-Modell:    qwen4-35b-a3b-gsq-rco-iq3_xxs-fork
-Nur lokal erreichbar, kein API-Schluessel. Der Server bleibt nach dem
-Schliessen des Startfensters im Hintergrund aktiv.
+OpenAI API:    http://127.0.0.1:8081/v1
+API model:    qwen4-35b-a3b-gsq-rco-iq3_xxs-fork
+The server listens locally without an API key. It keeps running after the
+start window closes. All runtime launchers are inside deploy/.
 
-Engine, Server und Terminal stammen aus DIESEM Checkout:
-a72b5ffff2bdee7b2032608e5994de4e70be7cb4. Lokale Buildkorrektur:
-Die Variable far in engine/src/program/generate.cpp heisst far_chunks,
-damit sie nicht mit einem Windows-Makro kollidiert.
+All portable launchers use the included bin/uv.exe. uv run explicitly
+selects runtime/python/python.exe, with --offline and Python downloads
+disabled. No global Python or uv installation is required on the target
+computer. The builder uses uv pip sync against the fixed versions and
+wheel hashes in runtime/requirements.lock. Startup installs nothing.
+Python handles the server and process management; the native C++/HIP
+engine performs model inference. The detached server uses the same bundled
+interpreter. uv's cache stays under deploy/state/uv-cache.
 
-Konfiguration
--------------
-Qwen4-35B-A3B GSQ-RCO-IQ3_XXS, native quantisierte Experten.
-HIP gfx1201, q4_lite, GPU 0; ein gleichzeitiger Chat.
-131072 Token Kontext konfiguriert, int8-KV; 32768 Token resident.
-MTP mit --spec 3; Thinking standardmaessig aus.
-CPU-Bildencoder dieses Forks: 16 Threads, maximal 1024 Bild-Token.
-Die Sprachverarbeitung einschliesslich Bild-Embeddings laeuft auf der GPU.
-Die README-Optimierungen fuer sm_86 gelten fuer NVIDIA. STRATA_Q4_OPT
-und Qwen4-DFlash2 sind im Quellcode auf CUDA begrenzt; hier laeuft MTP.
+Context profiles
+----------------
+Standard: deploy\qwen4-35b-a3b-gsq-mtp-{128,256,512,640}k.bat
+16 GB:    deploy\qwen4-35b-a3b-gsq-16gb-mtp-{128,256,512,640}k.bat
+The braces above stand for four separate files in each group.
+Limits are 131072, 262144, 524288 and 655360 tokens respectively.
+Each launcher also has a .sh counterpart for Git Bash on Windows.
+This package contains Windows gfx1201 binaries, not a native Linux runtime
+or an engine for every 16 GB graphics card.
 
-Modelldateien im Projekt; Quellen und Pruefsummen stehen in downloads.md:
+All profiles enable CPU vision, MTP and int8 KV. The 16 GB profiles reduce
+prefill from 4096 to 1024 tokens and GPU-resident KV from 32768 to 20480
+tokens, reserve 1536 instead of 512 MiB of VRAM, and disable the conversation
+cache. Expert caching adapts to available VRAM. These profiles have not
+been tested on a physical 16 GB card. Use 64 GB system RAM as a starting
+target; the large contexts keep their full KV storage in system RAM.
+
+Starting a different profile restarts this folder's managed server.
+Wait for active requests to finish before switching. Add --plan --json
+to any launcher to inspect its configuration without restarting anything.
+START.bat selects the original 128K configuration in configs/gsq.json.
+
+Sharing and rebuilding the package
+---------------------------------
+Copy the entire deploy/ folder, or run zip_deploy.bat and extract the
+resulting strata-*.zstd.zip next to that script. Use 7-Zip-Zstandard or
+another compatible extractor. Extract the complete folder before starting.
+Stop the server before moving the folder or unplugging its drive.
+Use a filesystem supporting files larger than 4 GiB, such as exFAT or NTFS.
+USB throughput has not been benchmarked.
+
+The target needs Windows x64, a compatible gfx1201 GPU and an AMD driver.
+It needs no installed Python, uv, SDK, compiler or source checkout.
+deploy/README.txt and deploy/DOWNLOADS.md describe the included files.
+The root DOWNLOADS.md also records the original preparation inputs.
+
+Assemble a fresh package: BUILD-PORTABLE-R9700.cmd --out deploy-new
+This uses existing builds and prepared models. It currently refuses to
+overwrite a runtime folder that already contains state/; it is not an
+in-place update command. uv must be available on the build machine.
+ZIP packaging directly archives deploy/ and excludes state/, __pycache__
+and .pyc files. CHECK.bat verifies the payload against manifest.json.
+After intentional payload edits, stop the server and refresh the manifest:
+  deploy\bin\uv.exe run --offline --no-config --no-project --no-python-downloads --cache-dir .strata-local\uv-cache --python deploy\runtime\python\python.exe python -B tools\local\r9700_deploy.py --refresh-manifest
+
+CUDA and HIP
+------------
+This branch retains the original NVIDIA CUDA implementation and sm_86
+optimizations. The local deploy/ package contains only the HIP gfx1201
+build. It does not choose between CUDA and HIP on another computer.
+A CUDA distribution needs a separate CUDA engine build, its runtime
+libraries and matching launch configurations. See README.md for the
+inherited NVIDIA source-build instructions.
+
+CMake selects CUDA and HIP as separate backends. The CUDA guide uses
+STRATA_WINDOW_MAX_T=64; HIP currently accepts at most 16. STRATA_Q4_OPT
+is enabled for the CUDA q4_lite build, not for HIP. DFlash2 source is built
+for both CUDA and HIP, so describing all DFlash2 support as CUDA-only was
+too broad. This Radeon package uses the tested MTP configuration; Qwen4
+DFlash2 has not been validated with it. These backend limits come from
+source inspection, not a new CUDA or DFlash2 hardware test.
+
+Default model configuration
+---------------------------
+Qwen4-35B-A3B GSQ-RCO-IQ3_XXS with native quantized experts.
+HIP gfx1201, q4_lite, GPU 0, one concurrent chat.
+131072-token maximum context, int8 KV, 32768 GPU-resident KV tokens.
+MTP with --spec 3; thinking disabled by default.
+CPU image encoder: 16 threads, up to 1024 image tokens.
+Language processing, including image embeddings, runs on the GPU.
+The model metadata declares a 1048576-token context limit; this does not
+establish quality or memory availability at a full-length prompt.
+
+Build inputs and provenance
+---------------------------
+The engine was built from this checkout at
+a72b5ffff2bdee7b2032608e5994de4e70be7cb4 with the local Windows build fix:
+rename far to far_chunks in engine/src/program/generate.cpp to avoid a
+Windows macro collision. Local packaging changes are on branch radeon.
+
+Original inputs, documented in DOWNLOADS.md:
   models\qwen4-35b-a3b\Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf
   models\qwen4-35b-a3b\Qwen4-35B-A3B-ngram-Q8_0.gguf
   models\qwen4-35b-a3b\Qwen4-35B-A3B-mmproj-F16.gguf
-Die separate N-Gramm-Datei wird ausdruecklich mit --ple-gguf eingebunden.
-Wiederverwendeter vorbereiteter MTP-Kopf desselben Modells:
+The separate n-gram table is supplied explicitly with --ple-gguf.
+The prepared Q8_0 MTP head for the same model is reused from:
   .strata-local\models\qwen4-35b-a3b\prepared\UD-IQ4_XS\mtp-rt
-Diese Dateien muessen erhalten bleiben. Der Start laedt keine Modelle.
+Keep these inputs if you want to rebuild. A complete deploy/ folder runs
+independently of them and does not download models at startup.
 
-Lokale Dateien
---------------
-deploy/                                    unabhaengiges GSQ-Laufzeitpaket
-dist/                                      gepruefte Zstandard-ZIP-Archive
-Die folgenden Pfade gehoeren zur Quellcode-/Build-Einrichtung:
-.strata-local\fork-gsq.json                 Engine-/Vision-Konfiguration
-.strata-local\fork-profiles                 gespeichertes Startprofil
-.strata-local\fork-runtime                  Hintergrundprozess und Status
-.strata-local\fork-gsq.engine.log           Engine- und Vision-Protokoll
-.strata-local\models\qwen4-gsq-fork         vorbereiteter 40-Layer-Trunk
-.strata-local\packs\qwen4-gsq-fork          Pack und Tokenizer
-.strata-local\build-fork-hip102             gebaute HIP-Engine
-.strata-local\build-fork-vision             gebauter CPU-Bildencoder
-.rocm-win                                  privates ROCm SDK
-
-Die aelteren START-/STATUS-/STOP-STRATA-R9700.bat betreffen weiterhin
-die offizielle Release-Engine mit Unsloth UD-IQ4_XS und ohne Bilder.
-Beide Profile verwenden Port 8081: vor einem Wechsel das eigene laufende
-Profil stoppen. Andere Server werden von diesen Skripten nicht gestoppt.
-
-Pruefung am 06.12.2026
----------------------
-Radeon AI PRO R9700 32 GB, Ryzen 9 3950X, 64 GB RAM, Windows:
-- HIP-Engine und CPU-Vision aus diesem Checkout erfolgreich gebaut.
-- strata-device --selftest bestanden; GPU als gfx1201 erkannt.
-- 10240 native Experten im GPU-Cache; MTP geladen und Drafts akzeptiert.
-- Q8-N-Gramm-Tabelle laut Engine in RAM geladen und gesperrt.
-- /health und /v1/models melden GSQ, 128K und Bildunterstuetzung;
-  Weboberflaeche HTTP 200. Verwalteter Server meldet generation_ready.
-- 17 + 25 korrekt als 42; deutsche Antwort mit zwei Saetzen korrekt.
-- Vier Farbquadranten im 512-x-512-Bild korrekt erkannt und als JSON
-  ausgegeben. 2,321 Sekunden fuer die gesamte API-Anfrage.
-- Deutsche Kurzantwort: 74 Ausgabe-Token, 141,7 Token/s laut Engine.
-  Einzelner Funktionstest, kein Vergleichsbenchmark.
-- Tool-Aufrufe: "Get weather for a city." erzeugte fehlerhaftes XML
-  als Text. Mit "Get the current weather for a city." funktionierten
-  auto, erzwungener Aufruf und Thinking low jeweils mit city=Berlin.
-  Parser und Chat-Template blieben unveraendert. Diese Faelle zeigen
-  eine Empfindlichkeit gegenueber der Beschreibung.
-
-Belege in .strata-local\fork-check:
-  results.json, tool-probe-results.json, device-selftest.log,
-  runtime-status.json, provenance.json (Commit, SDK und Binary-SHA256).
-Der Haupt-Funktionstest meldet wegen des beschriebenen Tool-Fehlers
-einen Fehlerstatus; Text- und Bildpruefungen sind gruen.
-Nicht getestet: voller 128K-Prompt, OCR/Dokumente, Videos, Dauerlast,
-CUDA/SYCL und ein GSQ-Vergleichsbenchmark. GPU-Vision ist nicht aktiviert.
-
-Pruefung wiederholen, waehrend dieses Profil laeuft:
-  .\.strata-local\terminal\current\python\python.exe tools\local\r9700_fork_check.py
-  .\.strata-local\terminal\current\python\python.exe .strata-local\fork-check\tool_probe.py
-
-Erneut bauen
+Local layout
 ------------
-Visual Studio 2022 C++ Build Tools, CMake und Ninja muessen vorhanden sein.
-Verwendet wird das private ROCm SDK 10.2.0a20260930 unter .rocm-win.
-Das systemweite ROCm 6.4 konnte diesen Fork nicht bauen.
-  BUILD-STRATA-R9700.cmd
-STRATA_VCVARS kann einen anderen vcvars64.bat-Pfad vorgeben;
-STRATA_ROCM_ROOT kann auf ein anderes kompatibles SDK zeigen.
-Alle Build-Einstellungen stehen im Skript. Der Start baut nicht automatisch.
+deploy/                                  self-contained GSQ runtime
+strata-*.zstd.zip                         archives made by zip_deploy.bat
+.strata-local\fork-gsq.json               source configuration for packaging
+.strata-local\fork-profiles               earlier source-runtime profile
+.strata-local\fork-runtime                earlier source-runtime state
+.strata-local\fork-gsq.engine.log          earlier source-runtime log
+.strata-local\models\qwen4-gsq-fork       prepared 40-layer trunk
+.strata-local\packs\qwen4-gsq-fork        pack and tokenizer
+.strata-local\build-fork-hip102            built HIP engine
+.strata-local\build-fork-vision            built CPU image encoder
+.rocm-win                                 private ROCm SDK
 
-Privates SDK einrichten (nur falls es fehlt):
-  C:\Python\Python312\python.exe -m venv .rocm-win
-  .\.rocm-win\Scripts\python.exe -m pip install --index-url https://nightly.repo.amd.com/rocm/whl-next/ "rocm[libraries,devel,device-gfx1201]==10.2.0a20260930"
+The older UD-IQ4_XS release setup is recorded in R9700-START.txt. It also
+uses port 8081; stop your current profile before manually switching to it.
+
+Validation on 2026-12-06
+-----------------------
+Hardware: Radeon AI PRO R9700 32 GB, Ryzen 9 3950X, 64 GB RAM, Windows.
+
+Engine and inference:
+- HIP engine and CPU image encoder built from this checkout.
+- strata-device --selftest passed and identified gfx1201.
+- 10240 native experts cached on the GPU; MTP loaded and drafts accepted.
+- The engine reported the Q8 n-gram table loaded and locked in RAM.
+- /health and /v1/models reported GSQ, 128K and image support; web UI HTTP 200.
+- Arithmetic returned 42 for 17 + 25; a two-sentence German answer passed.
+- Four quadrants of a 512-by-512 image were identified correctly as JSON:
+  2.321 seconds for that API request.
+- A German answer generated 74 tokens at an engine-reported 141.7 tok/s.
+  This was a single functional test, not a comparative benchmark.
+- Automatic tool calls with "Get weather for a city." produced malformed
+  XML as text. With "Get the current weather for a city.", auto, forced
+  calls and thinking low returned get_weather with city=Berlin. The parser
+  and chat template were unchanged; these cases show prompt sensitivity.
+Evidence: .strata-local\fork-check\results.json, tool-probe-results.json,
+device-selftest.log, runtime-status.json and provenance.json.
+The combined smoke test returns failure because of the known tool-call
+case, while its text and image checks pass.
+
+Earlier archive validation, before the context profiles and uv update:
+- ZIP64/Zstandard created with installed 7-Zip 24.09 ZS v1.5.7.
+- Archive test and full extraction passed; all 3804 payload files matched.
+- Extracted copy started from a path with spaces and an unrelated working
+  directory, PATH restricted to Windows directories, HIP_PATH/ROCM_PATH empty.
+- Python, engine, vision and AMD libraries loaded from that copy; text,
+  arithmetic and image quadrants passed. The tool-call issue remained.
+Evidence: .strata-local\portable-extracted-*.json and portable-archive.log.
+The earlier test archives have been removed; run zip_deploy.bat to
+package the current uv-based deploy/ folder.
+
+Context profiles and uv:
+- All eight profiles started and reported the requested context limit.
+- Short arithmetic passed in all profiles; both 640K profiles passed vision.
+- All eight .bat/.sh pairs resolved to identical configurations.
+- Eight CPU tests for profile switching, error handling and launchers passed.
+- uv 0.9.28 with CPython 3.12.15 audited all 25 locked packages.
+- Launchers worked without system Python or uv on PATH, including a moved
+  Python copy in a path with spaces. Text and vision passed after restart.
+- CHECK.bat verified all 3836 files of the uv-based payload.
+Evidence: .strata-local\portable-presets-check.json, portable-uv-check.json
+and portable-uv-inference.json.
+
+Not tested: full 128K/256K/512K/640K prompts, a physical 16 GB GPU, another
+PC, an actual USB drive, OCR/documents, video, sustained load, CUDA/SYCL
+builds, Qwen4 DFlash2 on this Radeon package or a GSQ comparison benchmark.
+GPU vision is not enabled. The inherited CUDA benchmarks are not R9700 results.
+
+Repeat checks from the repository root:
+  deploy\bin\uv.exe run --offline --no-config --no-project --no-python-downloads --cache-dir .strata-local\uv-cache --python deploy\runtime\python\python.exe python -B tools\local\test_portable_presets.py
+  deploy\bin\uv.exe run --offline --no-config --no-project --no-python-downloads --cache-dir .strata-local\uv-cache --python deploy\runtime\python\python.exe python -B tools\local\r9700_fork_check.py
+The second command requires the GSQ server to be running and includes the
+known failing automatic tool-call case.
+
+Rebuild the engine
+------------------
+Requires Visual Studio 2022 C++ Build Tools, CMake and Ninja.
+The validated private ROCm SDK is 10.2.0a20260930 under .rocm-win.
+The system ROCm 6.4 installation could not build this fork.
+  BUILD-STRATA-R9700.cmd
+STRATA_VCVARS can select another vcvars64.bat. STRATA_ROCM_ROOT can select
+another compatible SDK. Build settings are in the script; startup does
+not compile anything.
+
+Private SDK setup, only if missing (requires network access):
+  uv venv --python 3.12 .rocm-win
+  uv pip install --python .rocm-win\Scripts\python.exe --index-url https://nightly.repo.amd.com/rocm/whl-next/ "rocm[libraries,devel,device-gfx1201]==10.2.0a20260930"
   .\.rocm-win\Scripts\rocm-sdk.exe init
 
-tools\local\r9700_fork_setup.py erstellt aus den vorhandenen Gewichten
-Trunk/Pack/Expertenprofil und schreibt fork-gsq.json. Es setzt die gebauten
-Binaries und den vorbereiteten MTP-Kopf voraus. Das Setup ist auf die
-lokalen Pfade dieses Rechners zugeschnitten.
+tools\local\r9700_fork_setup.py prepares the trunk, pack and expert profile
+and writes fork-gsq.json. It requires the built binaries and prepared MTP
+head. The setup expects the local source layout documented above.

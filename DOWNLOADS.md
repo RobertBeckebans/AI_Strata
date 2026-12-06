@@ -2,7 +2,7 @@
 
 Store the original weights in `models/qwen4-35b-a3b/`, relative to the repository root. This follows the project's `models/` layout. Model weights, prepared packs, build outputs and the private SDK are excluded from Git.
 
-The portable USB runtime is assembled separately under `deploy/`. It includes only GSQ with vision and MTP, using the prepared trunk instead of duplicating the original import shard. Its English `deploy/downloads.md` describes the included assets, and `deploy/manifest.json` records every file's hash. `ZIP-PORTABLE-R9700.ps1` produces a ZIP archive with Zstandard compression under `dist/`; it excludes runtime state, caches and logs.
+The portable USB runtime is assembled separately under `deploy/`. It includes only GSQ with vision and MTP, using the prepared trunk instead of duplicating the original import shard. Its English `deploy/DOWNLOADS.md` describes the included assets, and `deploy/manifest.json` records every file's hash. Run `zip_deploy.bat` to create `strata-*.zstd.zip` next to the script using 7-Zip-Zstandard. It excludes `deploy/state/`, `__pycache__` and `.pyc` files.
 
 The GSQ launcher uses the first three files below. The two UD-IQ4_XS shards support the alternative release-engine launcher. All five files are present locally; their SHA-256 hashes were checked on 2026-12-06. Together they occupy 70,234,225,664 bytes (65.41 GiB).
 
@@ -51,14 +51,14 @@ curl.exe --fail --location --continue-at - --output "$modelDir/Qwen4-35B-A3B-GSQ
 curl.exe --fail --location --continue-at - --output "$modelDir/Qwen4-35B-A3B-ngram-Q8_0.gguf" "$gsqBase/ngram/Qwen4-35B-A3B-ngram-Q8_0.gguf"
 curl.exe --fail --location --continue-at - --output "$modelDir/Qwen4-35B-A3B-mmproj-F16.gguf" "$unslothBase/mmproj-F16.gguf"
 
-# Alternative UD-IQ4_XS model; both shards are required by its launcher.
+# Alternative UD-IQ4_XS model; both shards are required to load it.
 curl.exe --fail --location --continue-at - --output "$modelDir/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf" "$unslothBase/UD-IQ4_XS/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf"
 curl.exe --fail --location --continue-at - --output "$modelDir/Qwen4-35B-A3B-UD-IQ4_XS-00002-of-00002.gguf" "$unslothBase/UD-IQ4_XS/Qwen4-35B-A3B-UD-IQ4_XS-00002-of-00002.gguf"
 ```
 
 ## Prepared files and MTP
 
-`tools/local/r9700_fork_setup.py` reads the project-local GSQ files and prepares the trunk, pack and expert profile under `.strata-local/`. The source weights stay unchanged. `START-FORK-GSQ-R9700.bat` uses this prepared configuration; `START-STRATA-R9700.bat` uses the project-local UD-IQ4_XS files.
+`tools/local/r9700_fork_setup.py` reads the project-local GSQ files and prepares the trunk, pack and expert profile under `.strata-local/`. The source weights stay unchanged. The portable package builder copies these prepared assets into `deploy/`. Start the packaged model with `deploy/START.bat` or a context-specific launcher in `deploy/`. The alternative UD-IQ4_XS files are not included in this package.
 
 The GSQ configuration also uses the existing Q8_0 MTP runtime at `.strata-local/models/qwen4-35b-a3b/prepared/UD-IQ4_XS/mtp-rt/`. It contains `dense.bin`, `dense.txt`, `experts.bin` and `experts.txt`. Its parent directory records the earlier preparation profile; the runtime is the drafter for the same Qwen4 model and is already inside this project.
 

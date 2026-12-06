@@ -1,64 +1,62 @@
-Aktuell: GSQ und CPU-Vision mit START-FORK-GSQ-R9700.bat starten.
-Anleitung und Testergebnisse: R9700-FORK-START.txt.
-Die folgende Anleitung beschreibt nur die aeltere Release-Einrichtung.
+Radeon AI PRO R9700: historical UD-IQ4_XS release setup
+====================================================
 
-Strata auf der Radeon AI PRO R9700
-=================================
+For the current GSQ runtime with CPU vision, use deploy\START.bat or a
+context-specific launcher in deploy\. Status: deploy\STATUS.bat.
+Stop: deploy\STOP.bat. See R9700-FORK-START.txt for current instructions.
+The portable launchers use the included uv and Python runtime.
 
-Start:  START-STRATA-R9700.bat
-Status: STATUS-STRATA-R9700.bat
-Stop:   STOP-STRATA-R9700.bat
+This file records the earlier release-engine test. Its separate root-level
+start/status/stop launchers have been removed. The following model and
+settings are historical and are not the current deploy/ defaults.
 
-Weboberflaeche: http://127.0.0.1:8081/
-OpenAI-API:     http://127.0.0.1:8081/v1
-API-Modellname: qwen4-35b-a3b-ud-iq4_xs
-Lokal ist kein API-Schluessel erforderlich.
+Chat:          http://127.0.0.1:8081/
+OpenAI API:    http://127.0.0.1:8081/v1
+API model:    qwen4-35b-a3b-ud-iq4_xs
+The server was local-only, without an API key.
 
-Modell: Qwen4-35B-A3B, Unsloth UD-IQ4_XS.
-Einstellungen: AMD HIP, GPU 0, 131072 Token Kontext, int8-KV,
-ein gleichzeitiger Chat, MTP an, Bildverarbeitung aus.
-Der Server ist nur auf diesem Computer erreichbar.
+Model: Qwen4-35B-A3B, Unsloth UD-IQ4_XS.
+Settings: AMD HIP, GPU 0, 131072-token context, int8 KV, one concurrent
+chat, MTP enabled and vision disabled.
 
-Die Originalgewichte werden aus dem Projektordner gelesen:
-models\qwen4-35b-a3b\Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf
-models\qwen4-35b-a3b\Qwen4-35B-A3B-UD-IQ4_XS-00002-of-00002.gguf
-Quellen, Revisionen und Pruefsummen stehen in downloads.md.
-Beide Dateien muessen dort bleiben. Stratas vorbereitete Dateien,
-AMD-Engine und privates Python liegen in .strata-local.
-Strata speichert Laufzeitstatus und Profile ausserdem unter
-%LOCALAPPDATA%\Strata. Es wurde kein globaler PATH-Eintrag angelegt.
+Original model inputs:
+  models\qwen4-35b-a3b\Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf
+  models\qwen4-35b-a3b\Qwen4-35B-A3B-UD-IQ4_XS-00002-of-00002.gguf
+DOWNLOADS.md records sources, revisions and checksums. Both shards are
+needed to reuse this model. They are not required to run the GSQ package.
+Prepared files, the release AMD engine and private Python are stored in
+.strata-local. This older launcher also stores profiles and runtime state
+under %LOCALAPPDATA%\Strata. No global PATH entry was installed.
 
-Andere Server werden von diesen Skripten nicht gestoppt.
-Zwei geladene grosse Modelle passen eventuell nicht gleichzeitig in den
-Grafikspeicher. Wenn Strata Speichermangel meldet, zuerst selbst das andere
-Modell entladen oder dessen Server beenden und Strata erneut starten.
+The release import path rejected the available GSQ-RCO-IQ3_XXS input:
+unknown quantization and an expected second GSQ shard were reported.
+The available model instead has a separate n-gram table. That is why the
+earlier setup used UD-IQ4_XS. The current fork configuration supplies the
+prepared GSQ trunk and explicit --ple-gguf table; see R9700-FORK-START.txt.
 
-Die vorhandene GSQ-RCO-IQ3_XXS-Datei wird vom automatischen Strata-Import
-nicht akzeptiert: unbekannte Quantisierung und erwarteter zweiter GSQ-Shard
-fehlt. Fuer GSQ ist hier stattdessen eine separat benannte N-Gramm-Datei vorhanden.
-Deshalb verwendet diese aeltere Einrichtung UD-IQ4_XS. Der neue lokale
-Fork-Start umgeht den automatischen Import und unterstuetzt die vorhandene
-GSQ-Datei mit expliziter N-Gramm-Datei; siehe R9700-FORK-START.txt.
-
-Weitere Befehle im Projektordner:
+Historical management commands from the repository root:
   .\strata-local.cmd launch --status
   .\strata-local.cmd launch --preset R9700-Qwen4-128K --stop
   .\strata-local.cmd doctor --profile "%LOCALAPPDATA%\Strata\launch\r9700-qwen4-128k.json"
+These commands address the older release setup, not the current portable
+server. Both setups use port 8081. Stop your active profile before manually
+switching; do not assume two large models will fit in VRAM together.
 
-API-Pruefung wiederholen, wenn Strata laeuft:
-  .\.strata-local\terminal\current\python\python.exe .\.strata-local\smoke_test.py
-Das Ergebnis steht in .strata-local\smoke-results.json.
+The original API smoke script is .strata-local\smoke_test.py and its result
+is .strata-local\smoke-results.json. It was written for this older model.
 
-Geprueft am 06.12.2026:
-- Terminal 0.2.28 / Control 0.1.75.2, AMD-Engine 0.1.75.1 (gfx1201).
-- Modell geladen; /health und /v1/models erfolgreich, Weboberflaeche HTTP 200.
-- 17 + 25 korrekt mit 42 beantwortet; deutsche Textantwort erfolgreich.
-- Werkzeugaufruf get_weather mit city=Berlin korrekt ausgegeben.
-- MTP geladen und angenommene Draft-Tokens im Engine-Protokoll bestaetigt.
-- Deutsche Kurzantwort: 63 Ausgabe-Tokens, Engine-Decode 114,4 Token/s.
-  Einzelner Funktionstest, kein Vergleichsbenchmark.
+Validated on 2026-12-06
+-----------------------
+Radeon AI PRO R9700 32 GB, Ryzen 9 3950X, 64 GB RAM, Windows:
+- Terminal 0.2.28 / Control 0.1.75.2, AMD engine 0.1.75.1 for gfx1201.
+- Model loaded; /health and /v1/models passed; web UI returned HTTP 200.
+- Arithmetic returned 42 for 17 + 25; a German text response passed.
+- The get_weather tool call returned city=Berlin correctly.
+- The engine log confirmed MTP loading and accepted draft tokens.
+- One short German answer generated 63 tokens at an engine-reported
+  114.4 tok/s. This was a functional test, not a comparative benchmark.
 
-Nicht getestet: voller 128K-Prompt, Bildverarbeitung, Dauerlast und ein
-Leistungsvergleich mit anderen Engines. Strata doctor --live kann die HIP-Treiber
-in dieser Version nicht pruefen (LIVE_GPU_PROBE_UNAVAILABLE); GPU-Betrieb
-wurde stattdessen durch das Engine-Protokoll und echte Antworten nachgewiesen.
+Not tested: a full 128K prompt, vision, sustained load or a same-workload
+comparison against other engines. In this release, doctor --live cannot
+probe the HIP driver (LIVE_GPU_PROBE_UNAVAILABLE). GPU execution was
+confirmed through the engine log and actual responses instead.

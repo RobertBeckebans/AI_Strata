@@ -4,6 +4,16 @@ This bundle contains the prepared GSQ model, CPU vision assets and the MTP draft
 
 All runtime files and their SHA-256 hashes are listed in `manifest.json`. Run `CHECK.bat` to verify them after copying or extracting the folder.
 
+## Python and uv
+
+The bundle includes `bin/uv.exe` and standalone CPython under `runtime/python/`.
+All launchers use `uv run` offline with this interpreter explicitly selected.
+The build synchronizes its 25 packages with `uv pip sync` and the hash-pinned
+`runtime/requirements.lock` copied from the repository's Windows CPython 3.12 lock.
+No package installation occurs at startup. The locally validated versions are
+uv 0.9.28 and CPython 3.12.15. uv is from [Astral's uv project](https://github.com/astral-sh/uv);
+its MIT and Apache-2.0 licenses are included under `bin/licenses/uv/`.
+
 ## Original model sources
 
 The following source revisions and expected hashes are preserved from the download records. The original source files were verified locally on 2026-12-06. Their recorded weight license is Apache-2.0.

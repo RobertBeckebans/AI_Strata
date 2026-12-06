@@ -134,3 +134,5 @@ _tmp_audit/
 # Portable runtime payload and distribution archives are generated locally.
 /deploy/
 /dist/
+/strata-*.zstd.zip
+/strata-*.tmp
