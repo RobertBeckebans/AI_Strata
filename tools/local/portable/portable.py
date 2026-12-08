@@ -47,15 +47,18 @@ def configure_environment() -> None:
 
 def resolve_config(preset: str = 'gsq') -> dict:
     contexts = ('128k', '256k', '512k', '640k', '768k', '1m')
-    if preset not in {'gsq', *[f'gsq-{label}' for label in contexts],
-                      *[f'gsq-16gb-{label}' for label in contexts]}:
+    allowed = {f'{base}{suffix}' for base in ('gsq', 'gsq-cuda')
+               for suffix in ('', *[f'-{label}' for label in contexts],
+                               *[f'-16gb-{label}' for label in contexts])}
+    if preset not in allowed:
         raise ValueError(f'Unknown preset: {preset}')
     cfg = json.loads((ROOT / 'configs' / f'{preset}.json').read_text(encoding='utf-8'))
     for key in ('exe', 'cwd', 'tokenizer'):
         cfg[key] = bundle_path(cfg[key])
     cfg['lib_dirs'] = [bundle_path(path) for path in cfg['lib_dirs']]
     for key in ('HIP_PATH', 'ROCM_PATH'):
-        cfg['env'][key] = bundle_path(cfg['env'][key])
+        if key in cfg.get('env', {}):
+            cfg['env'][key] = bundle_path(cfg['env'][key])
     for i, arg in enumerate(cfg['args'][:-1]):
         if arg in PATH_FLAGS:
             cfg['args'][i + 1] = bundle_path(cfg['args'][i + 1])

@@ -31,7 +31,7 @@ def write_starters(output: Path, name: str, command: str) -> None:
              'ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"\n'
              'case "$(uname -s)" in\n'
              '  MINGW*|MSYS*) ;;\n'
-             '  *) echo "This Windows gfx1201 bundle requires Git Bash on Windows; it contains no native Linux engine." >&2; exit 1 ;;\n'
+             '  *) echo "This Windows bundle requires Git Bash on Windows; it contains no native Linux engine." >&2; exit 1 ;;\n'
              'esac\n'
              'unset PYTHONHOME PYTHONPATH VIRTUAL_ENV\n'
              'export PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1\n'
@@ -62,3 +62,30 @@ def write_presets(output: Path, base: dict) -> None:
             write_starters(output, f'qwen4-35b-a3b-gsq-{variant}mtp-{label}', f'start --preset {preset}')
     for action in ('start', 'stop', 'status', 'check'):
         write_starters(output, action.upper(), action)
+
+
+def write_cuda_presets(output: Path) -> list[Path]:
+    """Add CUDA counterparts without rewriting existing Radeon profiles."""
+    written = []
+    sources = ['gsq', *[f'gsq-{variant}{label}' for variant in ('', '16gb-') for label in CONTEXTS]]
+    for source in sources:
+        config = json.loads((output / 'configs' / f'{source}.json').read_text(encoding='utf-8'))
+        config.update(exe='bin/cuda/strata.exe', backend='cuda', lib_dirs=['bin/cuda'])
+        config['env'] = {key: value for key, value in config.get('env', {}).items()
+                         if not key.startswith(('HIP_', 'ROCM_', 'STRATA_HIP', 'STRATA_AMD'))}
+        config['env']['CUDA_VISIBLE_DEVICES'] = str(config.get('gpu', 0))
+        config['host'] = '127.0.0.1'
+        preset = source.replace('gsq', 'gsq-cuda', 1)
+        path = output / 'configs' / f'{preset}.json'
+        path.write_text(json.dumps(config, indent=2) + '\n', encoding='utf-8')
+        written.append(path)
+        if source == 'gsq':
+            name = 'START-CUDA'
+        else:
+            suffix = source.removeprefix('gsq-')
+            variant = '16gb-' if suffix.startswith('16gb-') else ''
+            label = suffix.removeprefix('16gb-')
+            name = f'qwen4-35b-a3b-gsq-cuda-{variant}mtp-{label}'
+        write_starters(output, name, f'start --preset {preset}')
+        written.extend(output / f'{name}.{ext}' for ext in ('bat', 'sh'))
+    return written

@@ -1,12 +1,14 @@
 """CPU checks for portable preset switching and generated launchers."""
 import importlib.util
+import hashlib
 import json
 from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
-from portable_presets import write_presets
+from portable_presets import write_presets, write_cuda_presets
+from portable_cuda import stage_cuda, update_manifest
 
 spec = importlib.util.spec_from_file_location('portable', Path(__file__).parent / 'portable/portable.py')
 portable = importlib.util.module_from_spec(spec)
@@ -105,6 +107,53 @@ class PresetTests(unittest.TestCase):
                 self.assertEqual(flags['--kv-resident'], '20480')
                 self.assertEqual(flags['--conversation-cache-mib'], '0')
         self.assertEqual(len(list((self.root / 'configs').glob('gsq-*.json'))), 12)
+
+    def test_cuda_profiles_share_models_and_preserve_radeon_files(self):
+        base = {'exe': 'bin/strata.exe', 'backend': 'hip', 'gpu': 0,
+                'host': '0.0.0.0', 'lib_dirs': ['bin/rocm/bin'],
+                'env': {'HIP_PATH': 'bin/rocm', 'ROCM_PATH': 'bin/rocm',
+                        'HIP_VISIBLE_DEVICES': '0', 'STRATA_HIPBLASLT_TUNING': '1'},
+                'args': ['--native', 'models/shared.gguf', '--max-context', '131072'],
+                'vision': {'exe': 'bin/strata-vision.exe', 'gpu': False}}
+        write_presets(self.root, base)
+        original = {p: p.read_bytes() for p in self.root.rglob('*') if p.is_file()}
+        created = write_cuda_presets(self.root)
+        self.assertEqual(len(created), 39)
+        for path, data in original.items():
+            self.assertEqual(path.read_bytes(), data, str(path))
+        for path in (self.root / 'configs').glob('gsq-cuda*.json'):
+            cfg = json.loads(path.read_text())
+            hip = json.loads(path.with_name(path.name.replace('gsq-cuda', 'gsq')).read_text())
+            self.assertEqual(cfg['exe'], 'bin/cuda/strata.exe')
+            self.assertEqual(cfg['backend'], 'cuda')
+            self.assertEqual(cfg['env'], {'CUDA_VISIBLE_DEVICES': '0'})
+            self.assertEqual(cfg['args'], hip['args'])
+            self.assertEqual(cfg['vision'], hip['vision'])
+            self.assertEqual(cfg['host'], '127.0.0.1')
+        for ext in ('bat', 'sh'):
+            self.assertIn('--preset gsq-cuda', (self.root / f'START-CUDA.{ext}').read_text())
+
+    def test_cuda_staging_rejects_a_hip_build_before_writing(self):
+        build = self.root / 'build'
+        build.mkdir()
+        (build / 'CMakeCache.txt').write_text(
+            'STRATA_ENABLE_CUDA:BOOL=OFF\nSTRATA_ENABLE_HIP:BOOL=ON\nSTRATA_GEOMETRY:STRING=q4_lite\n')
+        with self.assertRaisesRegex(ValueError, 'CUDA-only'):
+            stage_cuda(self.root / 'deploy', build)
+        self.assertFalse((self.root / 'deploy').exists())
+
+    def test_additive_manifest_keeps_existing_model_hash(self):
+        original = {'path': 'models/shared.gguf', 'bytes': 123, 'sha256': 'existing-model-hash'}
+        manifest = self.root / 'manifest.json'
+        manifest.write_text(json.dumps({'files': [original], 'source_commit': 'original'}))
+        new = self.root / 'cuda.dll'
+        new.write_bytes(b'new-library')
+        update_manifest(self.root, [new])
+        result = json.loads(manifest.read_text())
+        entries = {item['path']: item for item in result['files']}
+        self.assertEqual(entries[original['path']], original)
+        self.assertEqual(result['source_commit'], 'original')
+        self.assertEqual(entries['cuda.dll']['sha256'], hashlib.sha256(b'new-library').hexdigest())
 
 
 if __name__ == '__main__':

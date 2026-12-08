@@ -1,8 +1,9 @@
-Strata GSQ portable runtime for Radeon AI PRO R9700
-=================================================
+Strata GSQ portable runtime for Windows
+======================================
 
 Extract the entire folder to a writable local drive or USB drive.
 Run START.bat, then open http://127.0.0.1:8081/ in a browser.
+On NVIDIA, use START-CUDA.bat when bin/cuda/ is included.
 The OpenAI-compatible API is http://127.0.0.1:8081/v1.
 Model name: qwen4-35b-a3b-gsq-rco-iq3_xxs-fork
 
@@ -11,10 +12,13 @@ CHECK.bat reads all bundled files and verifies their SHA-256 hashes.
 The server stays running when the start window closes.
 Use STOP.bat before moving, archiving or unplugging the folder.
 
-Requirements: Windows x64, Radeon AI PRO R9700 (gfx1201) with a working
-AMD display driver, and sufficient RAM. This configuration was prepared
-on a 32 GB R9700 with 64 GB system RAM. Other cards have not been tested.
-No installed Python, Visual Studio, ROCm SDK or source checkout is needed.
+Requirements: Windows x64, an AVX2-capable CPU, sufficient RAM and either
+a gfx1201 Radeon with an AMD driver, or an NVIDIA GPU matching the bundled
+CUDA engine with a compatible NVIDIA driver. The CUDA build targets
+sm_75/86/89/120 (RTX 20/30/40/50), using CUDA 13.3. Check bin/cuda/BUILD.json.
+GPU inference was tested on a 32 GB R9700 with 64 GB system RAM only;
+NVIDIA inference and physical 16 GB cards have not been tested here.
+No installed Python, compiler, CUDA/ROCm SDK or source checkout is needed.
 Startup does not download or install anything.
 uv.exe is included in bin/. All .bat and .sh starters use uv run with the
 bundled Python explicitly selected, network access disabled, and Python
@@ -39,10 +43,18 @@ Choose a named starter for a different maximum context:
 Each also has a 16 GB variant, for example:
   qwen4-35b-a3b-gsq-16gb-mtp-640k.bat
 
+CUDA uses the same context sizes and model files with separate starters:
+  qwen4-35b-a3b-gsq-cuda-mtp-<context>.bat
+  qwen4-35b-a3b-gsq-cuda-16gb-mtp-<context>.bat
+START-CUDA.bat selects configs/gsq-cuda.json (128K). Its profiles are
+starting configurations, not measured NVIDIA tuning results. They keep
+int8 KV, CPU vision and MTP; they do not enable DFlash2 or kv-grow.
+There is no automatic backend selection. STATUS/STOP/CHECK serve both.
+
 Every starter and START/STOP/STATUS/CHECK has a matching .sh for Git Bash
 on Windows. Run it with bash from any working directory. This bundle
-contains Windows executables for gfx1201, not a native Linux runtime or
-an engine for every 16 GB GPU. Other architectures need a matching build.
+contains Windows executables, not a native Linux runtime. The HIP payload
+targets gfx1201; the optional CUDA payload targets the architectures above.
 
 The 16 GB profiles reduce prefill from 4096 to 1024 tokens, keep 20480
 instead of 32768 KV tokens on the GPU, reserve 1536 instead of 512 MiB
@@ -69,7 +81,8 @@ again leaves a ready server running. Add --plan --json to any starter
 to inspect its resolved config without starting or stopping a server.
 
 The image encoder uses 16 CPU threads and up to 1024 image tokens.
-The server listens on 127.0.0.1:8081 only, without an API key.
+The default server listens on 127.0.0.1:8081 without an API key. Check the
+selected config's host field: a LAN profile may listen on 0.0.0.0 instead.
 Automatic tool calls can produce malformed XML for some prompts.
 
 Edit the selected file in configs/ while the server is stopped. All file paths in
@@ -78,6 +91,7 @@ the current location; no drive letter needs editing after extraction.
 Changing a bundled configuration intentionally changes its manifest hash.
 
 bin/          uv, engine, CPU image encoder, AMD libraries and license notices
+bin/cuda/     Optional CUDA engine, runtime libraries and NVIDIA license
 runtime/      Private Python and the matching Strata server/terminal code
 models/       Prepared GSQ model, PLE table, projector, pack and MTP runtime
 configs/      Relative launch configurations for each context and VRAM tier

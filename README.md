@@ -6,13 +6,14 @@ This repository builds on [Niko1221/Strata](https://github.com/Niko1221/Strata) 
 
 ## Radeon portable runtime (Windows)
 
-The prepared `deploy/` folder contains the HIP engine, AMD libraries, `uv.exe`, private Python, the Python server, model weights, the n-gram table, CPU vision and MTP. Launch configurations, `.bat`/`.sh` starters and instructions under `deploy/` are tracked in Git. Binaries, Python/server payload, models, the generated manifest and runtime state are assembled locally and excluded from Git. A fresh checkout contains the launch files but still needs the runtime payload before they can run.
+The prepared `deploy/` folder contains the HIP engine, AMD libraries, `uv.exe`, private Python, the Python server, model weights, the n-gram table, CPU vision and MTP. A CUDA engine and its libraries can be added under `bin/cuda/`, sharing the same models, Python and CPU vision encoder. Launch configurations, `.bat`/`.sh` starters and instructions under `deploy/` are tracked in Git. Binaries, Python/server payload, models, the generated manifest and runtime state are assembled locally and excluded from Git. A fresh checkout contains the launch files but still needs the runtime payload before they can run.
 
 Start with `deploy\START.bat`, then open **http://127.0.0.1:8081/**. The OpenAI-compatible API is at **http://127.0.0.1:8081/v1**. The server listens locally without an API key and keeps running after the start window closes.
 
 | Action | File |
 |---|---|
 | Start the default 128K profile | `deploy\START.bat` |
+| Start CUDA with the 128K profile | `deploy\START-CUDA.bat` (requires the CUDA payload) |
 | Check server status | `deploy\STATUS.bat` |
 | Stop this runtime's server | `deploy\STOP.bat` |
 | Verify packaged files | `deploy\CHECK.bat` |
@@ -28,7 +29,7 @@ Replace `<context>` with `128k`, `256k`, `512k`, `640k`, `768k` or `1m`. The two
 | Standard R9700 | `qwen4-35b-a3b-gsq-mtp-<context>.bat` | 4096-token prefill, 32768 GPU-resident KV tokens |
 | 16 GB starting configuration | `qwen4-35b-a3b-gsq-16gb-mtp-<context>.bat` | 1024-token prefill, 20480 GPU-resident KV tokens, larger VRAM reserve |
 
-Both families use int8 KV, CPU vision and MTP. The `.sh` counterparts run under **Git Bash on Windows**. This package contains Windows `gfx1201` binaries; other GPU architectures and native Linux need matching builds. The 16 GB profiles have not been tested on a physical 16 GB card. The local test machine has 64 GB system RAM, and large contexts keep their full KV storage in system RAM.
+Both families use int8 KV, CPU vision and MTP. CUDA counterparts are named `qwen4-35b-a3b-gsq-cuda-mtp-<context>.bat` and `qwen4-35b-a3b-gsq-cuda-16gb-mtp-<context>.bat`. The `.sh` counterparts run under **Git Bash on Windows**. The HIP engine targets `gfx1201`; the optional CUDA build targets NVIDIA `sm_75/86/89/120`. These are Windows binaries, not a native Linux runtime. The 16 GB profiles have not been tested on a physical 16 GB card, and CUDA inference has not been tested on NVIDIA hardware. The local test machine has 64 GB system RAM, and large contexts keep their full KV storage in system RAM.
 
 Changing profiles restarts this folder's managed server. Wait for active requests to finish before switching. Add `--plan --json` to inspect a configuration without starting or stopping anything.
 
@@ -60,14 +61,25 @@ The current portable package uses **Qwen4-35B-A3B GSQ-RCO-IQ3_XXS from ISTA-DASL
 
 ## CUDA support
 
-The original CUDA implementation remains in the source tree, including the fork's `sm_86` kernels and drafting changes. Our only additional engine-code change relative to that fork is the Windows macro-collision fix, `far` to `far_chunks`. CUDA has **not been rebuilt or tested on NVIDIA hardware during this Radeon setup**.
+The original CUDA implementation remains in the source tree, including the fork's `sm_86` kernels and drafting changes. CUDA inference has **not been tested on NVIDIA hardware** during this setup. A successful build and a working launcher are not GPU inference validation.
 
 | Build | Backend | Local validation |
 |---|---|---|
-| CUDA source build | NVIDIA, with inherited `sm_86` specializations | Not tested in this setup |
-| Portable `deploy/` | Windows HIP, AMD `gfx1201` | Built and tested on R9700 with CPU vision and MTP |
+| CUDA build in `deploy/bin/cuda/` | NVIDIA, with inherited `sm_86` specializations | See `bin/cuda/BUILD.json`; GPU inference untested |
+| HIP build in `deploy/bin/` | Windows HIP, AMD `gfx1201` | Built and tested on R9700 with CPU vision and MTP |
 
-CUDA and HIP are separate CMake backends. The portable package contains only the HIP build and does not automatically switch to CUDA on an NVIDIA computer. A portable CUDA package needs its own engine, runtime libraries and matching configurations.
+Windows CUDA packaging was checked on **2026-12-08** with CUDA **13.3.73** and MSVC **19.44**: both executables built successfully, help/device-list commands ran with only Windows directories on PATH, DLL dependencies resolved, and the engine contained machine code for all four target architectures. All 13 CUDA `.bat`/`.sh` pairs resolved to identical configurations. No NVIDIA GPU was available for an inference test. Evidence is recorded locally in `.strata-local/build-cuda.log` and `.strata-local/cuda-package-check.json`.
+
+CUDA and HIP are separate CMake backends. Choose `START.bat` for Radeon or `START-CUDA.bat` for NVIDIA; there is no automatic GPU selection between backends. Both use the same managed server, models and CPU vision encoder. The CUDA payload includes cudart, cuBLAS and cuBLASLt plus the toolkit license; the target PC needs a compatible NVIDIA driver, not an installed CUDA Toolkit. The local toolkit is CUDA 13.3. The default build targets RTX 20/30/40/50 architectures; this does not establish that every card has enough VRAM for every profile.
+
+On Windows, build and add CUDA to the existing `deploy/` folder:
+
+```bat
+BUILD-STRATA-CUDA.cmd
+BUILD-PORTABLE-CUDA.cmd
+```
+
+The first command requires Visual Studio 2022 C++ tools, CMake, Ninja and CUDA. `STRATA_CUDA_ROOT`, `STRATA_CUDA_ARCHS`, `STRATA_BUILD_JOBS` and `STRATA_VCVARS` override their defaults. The second command uses bundled uv/Python and adds the CUDA engine, 13 configs and 26 starters without copying models or rewriting Radeon configs. Stop any running CUDA instance before replacing its binaries. For a fresh combined bundle, use `BUILD-PORTABLE-R9700.cmd --out deploy-new --cuda-build .strata-local/build-fork-cuda`.
 
 The source permits 64-row verification windows for CUDA; HIP currently permits at most 16. `STRATA_Q4_OPT` is gated to the CUDA `q4_lite` build. DFlash2 source is compiled for both CUDA and HIP, but Qwen4 DFlash2 has not been validated in our Radeon package. These distinctions come from source inspection. The Radeon profiles use MTP.
 
@@ -104,7 +116,7 @@ The local checks were run on **2026-12-06**, using a **Radeon AI PRO R9700 32 GB
 | Vision with 640K, 768K and 1M in both VRAM tiers | Identified all four image quadrants correctly |
 | `.bat` and `.sh` launchers | All twelve pairs resolved to identical configurations |
 | uv portability | Startup worked without system Python or uv on PATH; a moved Python copy also passed |
-| Current uv package integrity | All 3848 manifested files passed SHA-256 verification |
+| uv package integrity on December 6 | All 3848 manifested files passed SHA-256 verification before adding CUDA |
 | Automatic tool calls | A known prompt-dependent malformed-XML case remains |
 
 These are functional checks, not a comparative performance or model-quality benchmark. Full-length 128K/256K/512K/640K/768K/1M prompts, physical 16 GB cards, another PC, an actual USB drive, sustained load and NVIDIA CUDA execution have not been tested in this setup.

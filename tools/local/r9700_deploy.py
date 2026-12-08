@@ -12,6 +12,7 @@ import subprocess
 import sys
 
 from portable_presets import write_presets
+from portable_cuda import stage_cuda, update_manifest
 
 ROOT = Path(__file__).resolve().parents[2]
 LOCAL = ROOT / '.strata-local'
@@ -63,6 +64,8 @@ def write_manifest(output: Path, commit: str) -> None:
     manifest = {'schema_version': 1, 'source_commit': commit,
                 'source_patch': 'Windows macro collision: far renamed to far_chunks in generate.cpp',
                 'platform': 'windows-x64', 'gpu': 'gfx1201', 'files': files}
+    if (output / 'bin/cuda/BUILD.json').is_file():
+        manifest.update(backends=['hip', 'cuda'], cuda_build='bin/cuda/BUILD.json')
     (output / 'manifest.json').write_text(json.dumps(manifest, indent=2) + '\n', encoding='utf-8')
     print(f'Ready: {output} ({sum(f["bytes"] for f in files) / 2**30:.2f} GiB)', flush=True)
 
@@ -71,11 +74,26 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--out', type=Path, default=ROOT / 'deploy')
     parser.add_argument('--uv', type=Path, help='uv executable to include; defaults to uv on PATH')
+    parser.add_argument('--cuda-build', type=Path, help='include this CUDA q4_lite build in a new bundle')
+    parser.add_argument('--add-cuda', action='store_true', help='add CUDA to an existing bundle without rebuilding its Radeon payload')
     parser.add_argument('--refresh-manifest', action='store_true', help='rehash an existing stopped bundle after intentional changes')
     args = parser.parse_args()
     output = args.out.resolve()
     if output == ROOT or not output.is_relative_to(ROOT):
         raise SystemExit('The staging folder must be a child of this checkout.')
+    if args.add_cuda:
+        if args.refresh_manifest:
+            raise SystemExit('--add-cuda and --refresh-manifest are separate operations.')
+        if not (output / 'manifest.json').is_file():
+            raise SystemExit('--add-cuda requires an existing portable bundle.')
+        changed = stage_cuda(output, (args.cuda_build or LOCAL / 'build-fork-cuda').resolve())
+        for source, destination in ((TEMPLATES / 'portable.py', output / 'runtime/portable.py'),
+                                    (TEMPLATES / 'README.txt', output / 'README.txt')):
+            copy_file(source, destination)
+            changed.append(destination)
+        update_manifest(output, changed)
+        print(f'CUDA added to {output}. Use START-CUDA.bat; NVIDIA inference is not validated on this host.')
+        return 0
     if args.refresh_manifest:
         status = subprocess.run([str(output / 'bin/uv.exe'), 'run', '--offline', '--no-config',
                                  '--no-project', '--no-env-file', '--no-python-downloads',
@@ -152,6 +170,8 @@ def main() -> int:
     for name in ('LICENSE', 'NOTICE'):
         if (ROOT / name).is_file():
             copy_file(ROOT / name, output / name)
+    if args.cuda_build:
+        stage_cuda(output, args.cuda_build.resolve())
     write_manifest(output, commit)
     return 0
 

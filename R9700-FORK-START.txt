@@ -32,8 +32,9 @@ Standard: deploy\qwen4-35b-a3b-gsq-mtp-<context>.bat
 Replace <context> with 128k, 256k, 512k, 640k, 768k or 1m.
 Limits are 131072, 262144, 524288, 655360, 786432 and 1048576 tokens.
 Each launcher also has a .sh counterpart for Git Bash on Windows.
-This package contains Windows gfx1201 binaries, not a native Linux runtime
-or an engine for every 16 GB graphics card.
+The Radeon engine contains Windows gfx1201 binaries. An optional CUDA
+engine in bin/cuda/ uses START-CUDA.bat and separate cuda-named profiles.
+Neither payload is a native Linux runtime.
 
 All profiles enable CPU vision, MTP and int8 KV. The 16 GB profiles reduce
 prefill from 4096 to 1024 tokens and GPU-resident KV from 32768 to 20480
@@ -73,11 +74,12 @@ After intentional payload edits, stop the server and refresh the manifest:
 CUDA and HIP
 ------------
 This branch retains the original NVIDIA CUDA implementation and sm_86
-optimizations. The local deploy/ package contains only the HIP gfx1201
-build. It does not choose between CUDA and HIP on another computer.
-A CUDA distribution needs a separate CUDA engine build, its runtime
-libraries and matching launch configurations. See README.md for the
-inherited NVIDIA source-build instructions.
+optimizations. BUILD-STRATA-CUDA.cmd builds the NVIDIA engine;
+BUILD-PORTABLE-CUDA.cmd adds it and its libraries to deploy/bin/cuda/.
+Use START-CUDA.bat on NVIDIA, START.bat on Radeon. The backends share
+models, Python, the server and CPU vision. GPU selection is explicit.
+CUDA targets sm_75/86/89/120 with the local CUDA 13.3 toolkit. NVIDIA
+inference remains untested on this Radeon host. See README.md for details.
 
 CMake selects CUDA and HIP as separate backends. The CUDA guide uses
 STRATA_WINDOW_MAX_T=64; HIP currently accepts at most 16. STRATA_Q4_OPT
