@@ -16,7 +16,7 @@ from portable_presets import write_presets
 ROOT = Path(__file__).resolve().parents[2]
 LOCAL = ROOT / '.strata-local'
 TEMPLATES = Path(__file__).parent / 'portable'
-MODEL_NAME = 'Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS.gguf'
+MODEL_NAME = 'Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-trunk40.gguf'
 
 
 def copy_file(source: Path, destination: Path) -> None:

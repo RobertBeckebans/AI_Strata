@@ -14,7 +14,7 @@
     "ROCM_PATH": "bin/rocm",
     "HIP_VISIBLE_DEVICES": "0"
   },
-  "host": "127.0.0.1",
+  "host": "0.0.0.0",
   "port": 8081,
   "parallel": 1,
   "thinking": "on",
@@ -25,9 +25,9 @@
     "--pack",
     "models/qwen4-gsq/pack",
     "--native",
-    "models/qwen4-gsq/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS.gguf",
+    "models/qwen4-gsq/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-trunk40.gguf",
     "--native-dense-gguf",
-    "models/qwen4-gsq/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS.gguf",
+    "models/qwen4-gsq/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-trunk40.gguf",
     "--ple-gguf",
     "models/qwen4-gsq/Qwen4-35B-A3B-ngram-Q8_0.gguf",
     "--expert-profile",
@@ -54,7 +54,7 @@
   "vision": {
     "exe": "bin/strata-vision.exe",
     "mmproj": "models/qwen4-gsq/Qwen4-35B-A3B-mmproj-F16.gguf",
-    "model": "models/qwen4-gsq/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS.gguf",
+    "model": "models/qwen4-gsq/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-trunk40.gguf",
     "gpu": false,
     "max_tokens": 1024,
     "threads": 16

@@ -28,7 +28,7 @@ The following source revisions and expected hashes are preserved from the downlo
 
 All model files are under `models/qwen4-gsq/`:
 
-- `Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS.gguf`: the main model, produced from the GSQ shard by `terminal/tools/qwen4_split_gguf.py`. It contains the 40-layer trunk; native quantized expert bytes are retained. Its hash differs from the original shard and is recorded in the bundle manifest.
+- `Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-trunk40.gguf`: the main model, produced from the GSQ shard by `terminal/tools/qwen4_split_gguf.py`. It contains the 40-layer trunk; native quantized expert bytes are retained. Its hash differs from the original shard and is recorded in the bundle manifest.
 - `pack/`: produced by `terminal/tools/iq_pack.py --compat-bf16`, including the tokenizer, dense weights and native-expert index.
 - `Qwen4-35B-A3B-ngram-Q8_0.gguf`: the original Q8_0 PLE table, unchanged and supplied explicitly with `--ple-gguf`.
 - `Qwen4-35B-A3B-mmproj-F16.gguf`: the unchanged projector, renamed locally to identify the model.

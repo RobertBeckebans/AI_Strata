@@ -48,7 +48,7 @@ Copy the entire runtime folder to use it elsewhere. For the default `deploy/` fo
 
 ## Models
 
-The current portable package uses **Qwen4-35B-A3B GSQ-RCO-IQ3_XXS from ISTA-DASLab**, with a separate Q8 n-gram table, a CPU vision projector and a prepared MTP head for the same model. The packaged main file is named `Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS.gguf`.
+The current portable package uses **Qwen4-35B-A3B GSQ-RCO-IQ3_XXS from ISTA-DASLab**, with a separate Q8 n-gram table, a CPU vision projector and a prepared MTP head for the same model. The packaged main file is named `Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-trunk40.gguf`.
 
 | Source | Use in this project |
 |---|---|
