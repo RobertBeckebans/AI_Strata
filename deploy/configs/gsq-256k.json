@@ -3,6 +3,7 @@
   "cwd": "runtime/app",
   "tokenizer": "models/qwen4-gsq/pack/tokenizer",
   "model_name": "qwen4-35b-a3b-gsq-rco-iq3_xxs-fork",
+  "aliases": ["qwen4-35b-a3b-gsq-rco-iq3_xxs-fork-256k"],
   "arch": "qwen4exp_q4_lite",
   "backend": "hip",
   "gpu": 0,
