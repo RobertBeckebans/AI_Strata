@@ -31,6 +31,8 @@ Replace `<context>` with `128k`, `256k`, `512k`, `640k`, `768k` or `1m`. The two
 
 Both families use int8 KV, CPU vision and MTP. CUDA counterparts are named `qwen4-35b-a3b-gsq-cuda-mtp-<context>.bat` and `qwen4-35b-a3b-gsq-cuda-16gb-mtp-<context>.bat`. The `.sh` counterparts run under **Git Bash on Windows**. The HIP engine targets `gfx1201`; the optional CUDA build targets NVIDIA `sm_75/86/89/120`. These are Windows binaries, not a native Linux runtime. The 16 GB profiles have not been tested on a physical 16 GB card, and CUDA inference has not been tested on NVIDIA hardware. The local test machine has 64 GB system RAM, and large contexts keep their full KV storage in system RAM.
 
+All portable profiles use `--ple-io direct`: the n-gram table stays on disk, with a bounded cache of fetched rows. Use a fast SSD. On the R9700 with 64 GB RAM and the 1M profile, a comparison on 2026-12-09 freed about 20 GiB of physical RAM at startup. The 47K-token source-code task took 54.5 seconds with direct reads versus 54.2 seconds with the table locked in RAM. This was a small local comparison, not a full 1M-context test or a measurement on NVIDIA hardware.
+
 Changing profiles restarts this folder's managed server. Wait for active requests to finish before switching. Add `--plan --json` to inspect a configuration without starting or stopping anything.
 
 ### Build and share the runtime

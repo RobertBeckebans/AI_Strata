@@ -31,6 +31,8 @@
     "models/qwen4-gsq/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-trunk40.gguf",
     "--ple-gguf",
     "models/qwen4-gsq/Qwen4-35B-A3B-ngram-Q8_0.gguf",
+    "--ple-io",
+    "direct",
     "--expert-profile",
     "models/qwen4-gsq/expert-profile.bin",
     "--expert-cache",

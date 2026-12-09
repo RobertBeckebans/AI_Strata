@@ -11,7 +11,7 @@ import shutil
 import subprocess
 import sys
 
-from portable_presets import write_presets
+from portable_presets import set_flag, write_presets
 from portable_cuda import stage_cuda, update_manifest
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -164,6 +164,7 @@ def main() -> int:
             cfg['args'][i + 1] = 'models/qwen4-gsq/' + paths[arg]
     cfg['vision'].update(exe='bin/strata-vision.exe', model='models/qwen4-gsq/' + MODEL_NAME,
                          mmproj='models/qwen4-gsq/Qwen4-35B-A3B-mmproj-F16.gguf')
+    set_flag(cfg, '--ple-io', 'direct')
     write_presets(output, cfg)
     for name in ('README.txt', 'DOWNLOADS.md'):
         copy_file(TEMPLATES / name, output / name)

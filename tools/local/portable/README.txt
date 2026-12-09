@@ -30,6 +30,9 @@ the interpreter. The detached server uses that same bundled interpreter.
 uv's cache stays under state/uv-cache and is excluded from ZIP archives.
 
 All profiles enable GSQ-RCO-IQ3_XXS, CPU vision, MTP and int8 KV.
+They use --ple-io direct: the n-gram table stays on disk, with a bounded
+cache of fetched rows. Use a fast SSD; a slow USB drive can reduce speed.
+This avoids loading and locking the entire 20.3 GiB table in system RAM.
 START.bat selects the original 128K configuration in configs/gsq.json.
 Choose a named starter for a different maximum context:
 

@@ -112,6 +112,15 @@ Original inputs, documented in DOWNLOADS.md:
   models\qwen4-35b-a3b\Qwen4-35B-A3B-ngram-Q8_0.gguf
   models\qwen4-35b-a3b\Qwen4-35B-A3B-mmproj-F16.gguf
 The separate n-gram table is supplied explicitly with --ple-gguf.
+Current portable profiles and newly generated source configurations set
+--ple-io direct: read rows from disk on demand, with a bounded row cache.
+The whole table is no longer loaded and locked in RAM. Use a fast SSD.
+On 2026-12-09, the R9700 32 GB / 64 GB RAM machine with the 1M profile
+had about 20 GiB more physical RAM available after startup with direct
+reads. A 47K-token source-code task took 54.5 s versus 54.2 s in RAM mode.
+Two 56K-token synthetic-text runs averaged 60.6 s versus 60.9 s.
+These short comparisons do not validate full 1M prompts or other hardware.
+The RAM-lock result below describes the earlier 2026-12-06 configuration.
 The prepared Q8_0 MTP head for the same model is reused from:
   .strata-local\models\qwen4-35b-a3b\prepared\UD-IQ4_XS\mtp-rt
 Keep these inputs if you want to rebuild. A complete deploy/ folder runs
