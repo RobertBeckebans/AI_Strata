@@ -65,7 +65,10 @@ The root DOWNLOADS.md also records the original preparation inputs.
 Assemble a fresh package: BUILD-PORTABLE-R9700.cmd --out deploy-new
 This uses existing builds and prepared models. It currently refuses to
 overwrite a runtime folder that already contains state/; it is not an
-in-place update command. uv must be available on the build machine.
+in-place update command. It uses uv and Python from deploy/. HIP staging
+is temporary and is removed on success or failure; no intermediate ZIP
+is created. A separate export intentionally copies the runtime. For
+sharing the existing runtime, zip_deploy.bat needs no export directory.
 ZIP packaging directly archives deploy/ and excludes state/, __pycache__
 and .pyc files. CHECK.bat verifies the payload against manifest.json.
 After intentional payload edits, stop the server and refresh the manifest:
@@ -107,10 +110,10 @@ a72b5ffff2bdee7b2032608e5994de4e70be7cb4 with the local Windows build fix:
 rename far to far_chunks in engine/src/program/generate.cpp to avoid a
 Windows macro collision. Local packaging changes are on branch radeon.
 
-Original inputs, documented in DOWNLOADS.md:
-  models\qwen4-35b-a3b\Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf
-  models\qwen4-35b-a3b\Qwen4-35B-A3B-ngram-Q8_0.gguf
-  models\qwen4-35b-a3b\Qwen4-35B-A3B-mmproj-F16.gguf
+Central model assets, documented in DOWNLOADS.md:
+  deploy\models\qwen4-gsq\Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-trunk40.gguf
+  deploy\models\qwen4-gsq\Qwen4-35B-A3B-ngram-Q8_0.gguf
+  deploy\models\qwen4-gsq\Qwen4-35B-A3B-mmproj-F16.gguf
 The separate n-gram table is supplied explicitly with --ple-gguf.
 Current portable profiles and newly generated source configurations set
 --ple-io direct: read rows from disk on demand, with a bounded row cache.
@@ -121,27 +124,32 @@ reads. A 47K-token source-code task took 54.5 s versus 54.2 s in RAM mode.
 Two 56K-token synthetic-text runs averaged 60.6 s versus 60.9 s.
 These short comparisons do not validate full 1M prompts or other hardware.
 The RAM-lock result below describes the earlier 2026-12-06 configuration.
-The prepared Q8_0 MTP head for the same model is reused from:
-  .strata-local\models\qwen4-35b-a3b\prepared\UD-IQ4_XS\mtp-rt
-Keep these inputs if you want to rebuild. A complete deploy/ folder runs
-independently of them and does not download models at startup.
+The prepared Q8_0 MTP head is in deploy\models\qwen4-gsq\mtp, and the
+pack and tokenizer are in deploy\models\qwen4-gsq\pack. Keep this central
+model directory: it is used for both startup and building another package.
+The old .strata-local model and pack copies are no longer required.
+The retired release engine, separate Terminal/Python installation and
+persistent portable-engine staging folder have also been removed.
+Source tools use deploy/runtime/python through deploy/bin/uv.exe.
+Original import shards are only needed to reconstruct missing prepared
+files; DOWNLOADS.md records that optional procedure and their hashes.
 
 Local layout
 ------------
 deploy/                                  self-contained GSQ runtime
 strata-*.zstd.zip                         archives made by zip_deploy.bat
-.strata-local\fork-gsq.json               source configuration for packaging
+.strata-local\fork-gsq.json               optional source-engine configuration
 .strata-local\fork-profiles               earlier source-runtime profile
 .strata-local\fork-runtime                earlier source-runtime state
 .strata-local\fork-gsq.engine.log          earlier source-runtime log
-.strata-local\models\qwen4-gsq-fork       prepared 40-layer trunk
-.strata-local\packs\qwen4-gsq-fork        pack and tokenizer
+deploy\models\qwen4-gsq                  central prepared model assets
+deploy\configs\gsq.json                  base configuration for packaging
 .strata-local\build-fork-hip102            built HIP engine
 .strata-local\build-fork-vision            built CPU image encoder
 .rocm-win                                 private ROCm SDK
 
-The older UD-IQ4_XS release setup is recorded in R9700-START.txt. It also
-uses port 8081; stop your current profile before manually switching to it.
+The older UD-IQ4_XS release setup is recorded in R9700-START.txt as history.
+Its prepared model and pack are no longer retained.
 
 Validation on 2026-12-06
 -----------------------
@@ -219,6 +227,8 @@ Private SDK setup, only if missing (requires network access):
   uv pip install --python .rocm-win\Scripts\python.exe --index-url https://nightly.repo.amd.com/rocm/whl-next/ "rocm[libraries,devel,device-gfx1201]==10.2.0a20260930"
   .\.rocm-win\Scripts\rocm-sdk.exe init
 
-tools\local\r9700_fork_setup.py prepares the trunk, pack and expert profile
-and writes fork-gsq.json. It requires the built binaries and prepared MTP
-head. The setup expects the local source layout documented above.
+tools\local\r9700_fork_setup.py uses deploy\models\qwen4-gsq and writes
+fork-gsq.json for the source engine. It requires the built binaries and
+prepared MTP head. Existing prepared model files are reused. Only when
+recreating a missing trunk is --source-gguf with the original shard needed;
+the new trunk, pack and expert profile are written under deploy/models.

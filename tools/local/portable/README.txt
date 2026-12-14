@@ -97,6 +97,8 @@ bin/          uv, engine, CPU image encoder, AMD libraries and license notices
 bin/cuda/     Optional CUDA engine, runtime libraries and NVIDIA license
 runtime/      Private Python and the matching Strata server/terminal code
 models/       Prepared GSQ model, PLE table, projector, pack and MTP runtime
+              Also the source checkout's central model store for packaging;
+              no model or pack copies under .strata-local are needed.
 configs/      Relative launch configurations for each context and VRAM tier
 state/        Generated profiles, process state, cache and logs
 DOWNLOADS.md  Model sources and preparation details

@@ -45,7 +45,7 @@ To assemble a fresh runtime from the local build assets:
 BUILD-PORTABLE-R9700.cmd --out deploy-new
 ```
 
-The builder currently refuses to overwrite a previously used runtime folder. It requires the prepared models and build outputs described in the guide.
+The builder refuses to overwrite a previously used runtime folder. It reads prepared models from `deploy/models/qwen4-gsq/` and the base configuration from `deploy/configs/gsq.json`, alongside the build outputs described in the guide. It uses the uv and Python already in `deploy/`. Temporary HIP staging is removed on success or failure, without making an intermediate ZIP. No separate model, pack or Terminal installation is kept under `.strata-local/`. Exporting to `deploy-new` deliberately creates a separate copy; use `zip_deploy.bat` to share the existing runtime without making an export directory.
 
 Copy the entire runtime folder to use it elsewhere. For the default `deploy/` folder, run [zip_deploy.bat](zip_deploy.bat) to create a Zstandard ZIP. Stop the server before moving its folder, and extract the complete archive before starting. Use a compatible extractor such as 7-Zip-Zstandard and a filesystem supporting files larger than 4 GiB. Runtime state and Python caches are excluded from the archive.
 

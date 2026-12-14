@@ -1,39 +1,49 @@
-"""Prepare the user's existing GSQ files and write an explicit local HIP config.
+"""Use the central deploy/models assets and write an explicit local HIP config.
 
-Run with the private Python installed in .strata-local/terminal/current/python.
+Run with uv and the private Python in deploy/runtime/python.
 No model download, source-weight edits or automatic engine substitution.
 """
+import argparse
 import json
 from pathlib import Path
 import subprocess
 import sys
+from portable_models import MODEL_NAME, validate_models
 
 ROOT = Path(__file__).resolve().parents[2]
 LOCAL = ROOT / '.strata-local'
-MODELS = ROOT / 'models/qwen4-35b-a3b'
-PREP = LOCAL / 'models/qwen4-gsq-fork'
-PACK = LOCAL / 'packs/qwen4-gsq-fork'
-TRUNK = PREP / 'trunk40.gguf'
-PROFILE = PREP / 'expert-profile-40x256.bin'
-MTP = LOCAL / 'models/qwen4-35b-a3b/prepared/UD-IQ4_XS/mtp-rt'
+MODELS = ROOT / 'deploy/models/qwen4-gsq'
+PACK = MODELS / 'pack'
+TRUNK = MODELS / MODEL_NAME
+PROFILE = MODELS / 'expert-profile.bin'
+MTP = MODELS / 'mtp'
 
 def run(tool, *args):
     subprocess.run([sys.executable, str(ROOT / 'terminal/tools' / tool), *map(str, args)], check=True)
 
 def main():
-    source = MODELS / 'Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf'
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--source-gguf', type=Path, help='original GSQ shard, only needed to recreate a missing trunk')
+    args = parser.parse_args()
     ple = MODELS / 'Qwen4-35B-A3B-ngram-Q8_0.gguf'
     projector = MODELS / 'Qwen4-35B-A3B-mmproj-F16.gguf'
-    for path in (source, ple, projector, MTP / 'dense.bin', MTP / 'experts.bin'):
+    for path in (ple, projector, MTP / 'dense.bin', MTP / 'experts.bin'):
         if not path.is_file():
             raise SystemExit(f'Missing required file: {path}')
-    PREP.mkdir(parents=True, exist_ok=True)
+    MODELS.mkdir(parents=True, exist_ok=True)
     if not TRUNK.is_file():
-        run('qwen4_split_gguf.py', '--gguf', source, '--out', TRUNK)
+        if not args.source_gguf or not args.source_gguf.is_file():
+            raise SystemExit('Missing prepared trunk. Pass --source-gguf with the original GSQ shard; see DOWNLOADS.md.')
+        run('qwen4_split_gguf.py', '--gguf', args.source_gguf, '--out', TRUNK)
     if not (PACK / 'native_experts.txt').is_file():
         run('iq_pack.py', '--gguf', TRUNK, '--out', PACK, '--compat-bf16')
+        record_path = PACK / 'compat-bf16.json'
+        record = json.loads(record_path.read_text(encoding='utf-8'))
+        record['source'] = 'models/qwen4-gsq/' + MODEL_NAME
+        record_path.write_text(json.dumps(record, indent=2) + '\n', encoding='utf-8')
     if not PROFILE.is_file():
         run('make_profile.py', '--no-base', '--n-layer', 40, '--n-expert', 256, '--out', PROFILE)
+    validate_models(MODELS)
     sdk_file = LOCAL / 'rocm-root.txt'
     if not sdk_file.is_file():
         raise SystemExit('Build the fork first: .strata-local/rocm-root.txt is missing.')

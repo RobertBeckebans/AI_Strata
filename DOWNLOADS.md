@@ -1,10 +1,10 @@
 # Model downloads for the Radeon setup
 
-Store the original weights in `models/qwen4-35b-a3b/`, relative to the repository root. This follows the project's `models/` layout. Model weights, prepared packs, build outputs and the private SDK are excluded from Git.
+The central model directory is `deploy/models/qwen4-gsq/`. Source setup and portable packaging both use its prepared trunk, pack, tokenizer, n-gram table, vision projector and MTP runtime. Model weights, prepared packs, build outputs and the private SDK are excluded from Git.
 
-The portable USB runtime is assembled separately under `deploy/`. It includes only GSQ with vision and MTP, using the prepared trunk instead of duplicating the original import shard. Its English `deploy/DOWNLOADS.md` describes the included assets, and `deploy/manifest.json` records every file's hash. Run `zip_deploy.bat` to create `strata-*.zstd.zip` next to the script using 7-Zip-Zstandard. It excludes `deploy/state/`, `__pycache__` and `.pyc` files.
+The portable USB runtime is `deploy/`. Its `DOWNLOADS.md` describes the included assets, and `manifest.json` records every file's hash. Building another package copies the prepared assets from this central directory; no model copies under `.strata-local/` or the repository-root `models/` are needed. Run `zip_deploy.bat` to create `strata-*.zstd.zip` using 7-Zip-Zstandard. It excludes `deploy/state/`, `__pycache__` and `.pyc` files.
 
-The GSQ launcher uses the first three files below. The two UD-IQ4_XS shards support the alternative release-engine launcher. All five files are present locally; their SHA-256 hashes were checked on 2026-12-06. Together they occupy 70,234,225,664 bytes (65.41 GiB).
+The table below records the original inputs verified on 2026-12-06. The running GSQ model uses a prepared trunk, not the original import shard. The UD-IQ4_XS shards belong to the historical release-engine test. These original imports are no longer retained in this checkout; their download records remain available for reconstruction.
 
 ## Sources and revisions
 
@@ -16,7 +16,7 @@ The GSQ launcher uses the first three files below. The two UD-IQ4_XS shards supp
 | `Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf` | 20,516,282,464 | Same Unsloth repository, `UD-IQ4_XS/` | Same Unsloth revision | Apache-2.0 |
 | `Qwen4-35B-A3B-UD-IQ4_XS-00002-of-00002.gguf` | 11,520,258,240 | Same Unsloth repository, `UD-IQ4_XS/` | Same Unsloth revision | Apache-2.0 |
 
-These are quantizations of Qwen4-35B-A3B. The source revisions, expected hashes and license labels above preserve the existing download records. This setup uses the ISTA-DASLab GSQ weights; it does not download the separate uncensored pack advertised in the fork's main README.
+These are quantizations of Qwen4-35B-A3B. The source revisions, expected hashes and license labels above preserve the existing download records. This setup uses the ISTA-DASLab GSQ weights.
 
 The GSQ filename retains its upstream `00001-of-00002` suffix. For this configuration, the separately named Q8_0 n-gram table supplies the PLE data through `--ple-gguf`. Do not rename the UD-IQ4_XS second shard to make a GSQ shard pair. The vision projector is renamed locally to identify the model it belongs to.
 
@@ -30,26 +30,27 @@ The GSQ filename retains its upstream `00001-of-00002` suffix. For this configur
 419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4  Qwen4-35B-A3B-UD-IQ4_XS-00002-of-00002.gguf
 ```
 
-The local copy verification report is `.strata-local/project-models-verified.json`. To compute the hashes again in PowerShell:
+The historical import verification report is `.strata-local/project-models-verified.json`. Use `deploy/CHECK.bat` to verify the retained runtime, whose prepared trunk has a different hash. After downloading original imports again, check them with:
 
 ```powershell
-Get-FileHash models/qwen4-35b-a3b/*.gguf -Algorithm SHA256
+Get-FileHash deploy/models/source/qwen4/*.gguf -Algorithm SHA256
 ```
 
 ## Download again if needed
 
-Run these commands from the repository root in PowerShell. Downloads resume existing partial files. Skip files that are already present and pass the hash check.
+Run these commands from the repository root in PowerShell only when reconstructing missing assets. Stop the server before preparing model files. Downloads resume existing partial files. Skip files already present with the expected hash. Temporary original imports belong under `deploy/models/source/`; remove that directory after preparation, before archiving the runtime.
 
 ```powershell
-New-Item -ItemType Directory -Force models/qwen4-35b-a3b | Out-Null
-$modelDir = 'models/qwen4-35b-a3b'
+$modelDir = 'deploy/models/source/qwen4'
+$runtimeDir = 'deploy/models/qwen4-gsq'
+New-Item -ItemType Directory -Force $modelDir, $runtimeDir | Out-Null
 $gsqBase = 'https://huggingface.co/ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF/resolve/e16ce2d2a5dd6d30fbb0b65b53b98043a484ffce'
 $unslothBase = 'https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/resolve/85a51187d937d87d799be9a10fa30732ee31432c'
 
 # GSQ weights, PLE table and vision projector.
 curl.exe --fail --location --continue-at - --output "$modelDir/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf" "$gsqBase/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf"
-curl.exe --fail --location --continue-at - --output "$modelDir/Qwen4-35B-A3B-ngram-Q8_0.gguf" "$gsqBase/ngram/Qwen4-35B-A3B-ngram-Q8_0.gguf"
-curl.exe --fail --location --continue-at - --output "$modelDir/Qwen4-35B-A3B-mmproj-F16.gguf" "$unslothBase/mmproj-F16.gguf"
+curl.exe --fail --location --continue-at - --output "$runtimeDir/Qwen4-35B-A3B-ngram-Q8_0.gguf" "$gsqBase/ngram/Qwen4-35B-A3B-ngram-Q8_0.gguf"
+curl.exe --fail --location --continue-at - --output "$runtimeDir/Qwen4-35B-A3B-mmproj-F16.gguf" "$unslothBase/mmproj-F16.gguf"
 
 # Alternative UD-IQ4_XS model; both shards are required to load it.
 curl.exe --fail --location --continue-at - --output "$modelDir/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf" "$unslothBase/UD-IQ4_XS/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf"
@@ -58,19 +59,22 @@ curl.exe --fail --location --continue-at - --output "$modelDir/Qwen4-35B-A3B-UD-
 
 ## Prepared files and MTP
 
-`tools/local/r9700_fork_setup.py` reads the project-local GSQ files and prepares the trunk, pack and expert profile under `.strata-local/`. The source weights stay unchanged. The portable package builder copies these prepared assets into `deploy/`. Start the packaged model with `deploy/START.bat` or a context-specific launcher in `deploy/`. The alternative UD-IQ4_XS files are not included in this package.
+`tools/local/r9700_fork_setup.py` uses prepared assets in `deploy/models/qwen4-gsq/` and writes the source-engine configuration `.strata-local/fork-gsq.json`. If the trunk is missing, pass `--source-gguf` with the original GSQ shard. Missing packs and expert profiles are prepared directly in the central model directory. Existing prepared files are reused; the original shard is unnecessary for normal packaging or startup.
 
-The GSQ configuration also uses the existing Q8_0 MTP runtime at `.strata-local/models/qwen4-35b-a3b/prepared/UD-IQ4_XS/mtp-rt/`. It contains `dense.bin`, `dense.txt`, `experts.bin` and `experts.txt`. Its parent directory records the earlier preparation profile; the runtime is the drafter for the same Qwen4 model and is already inside this project.
+The Q8_0 MTP runtime is in `deploy/models/qwen4-gsq/mtp/`. It contains `dense.bin`, `dense.txt`, `experts.bin` and `experts.txt`. No copy under the old UD-IQ4_XS preparation directory is needed.
 
 For a fresh installation, the repository's BF16 preparation route reads only the MTP tensors from [Qwen/Qwen4-35B-A3B at revision 849378c8](https://huggingface.co/Qwen/Qwen4-35B-A3B/tree/849378c8db0d4537b7c6731738147378729d8920). The following commands reproduce that route; they are not needed for the current installation:
 
 ```powershell
-$python = '.strata-local/terminal/current/python/python.exe'
-$mtpWork = '.strata-local/models/qwen4-35b-a3b/mtp-bf16'
-$mtpRuntime = '.strata-local/models/qwen4-35b-a3b/prepared/UD-IQ4_XS/mtp-rt'
-& $python terminal/tools/mtp_fetch.py fetch --out $mtpWork --repo 'https://huggingface.co/Qwen/Qwen4-35B-A3B/resolve/849378c8db0d4537b7c6731738147378729d8920/'
-& $python terminal/tools/mtp_pack.py --src $mtpWork --experts q8_0 --out "$mtpWork/mtp-q8_0.gguf"
-& $python terminal/tools/mtp_rt.py --gguf "$mtpWork/mtp-q8_0.gguf" --out $mtpRuntime
+$uv = 'deploy/bin/uv.exe'
+$python = 'deploy/runtime/python/python.exe'
+$mtpWork = 'deploy/models/source/mtp-bf16'
+$mtpRuntime = 'deploy/models/qwen4-gsq/mtp'
+$uvArgs = @('run', '--offline', '--no-config', '--no-project', '--no-env-file', '--no-python-downloads', '--cache-dir', '.strata-local/uv-cache', '--python', $python, 'python', '-B')
+& $uv @uvArgs terminal/tools/mtp_fetch.py fetch --out $mtpWork --repo 'https://huggingface.co/Qwen/Qwen4-35B-A3B/resolve/849378c8db0d4537b7c6731738147378729d8920/'
+& $uv @uvArgs terminal/tools/mtp_pack.py --src $mtpWork --experts q8_0 --out "$mtpWork/mtp-q8_0.gguf"
+& $uv @uvArgs terminal/tools/mtp_rt.py --gguf "$mtpWork/mtp-q8_0.gguf" --out $mtpRuntime
+& $uv @uvArgs tools/local/r9700_fork_setup.py --source-gguf 'deploy/models/source/qwen4/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf'
 ```
 
-Allow additional disk space for the prepared trunk, pack, MTP files and build tools. Model weights and generated runtime files are local assets, not commit contents.
+These commands require the built HIP and vision binaries. The MTP fetch command accesses the network; uv itself uses existing packages offline. After reconstruction, remove the temporary source imports and refresh the stopped bundle's manifest as described in `R9700-FORK-START.txt`. Model weights and generated runtime files are local assets, not commit contents.

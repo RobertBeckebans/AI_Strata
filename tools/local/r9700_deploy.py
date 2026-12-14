@@ -10,14 +10,18 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+import tempfile
 
 from portable_presets import set_flag, write_presets
 from portable_cuda import stage_cuda, update_manifest
+from portable_models import stage_models, validate_models
 
 ROOT = Path(__file__).resolve().parents[2]
 LOCAL = ROOT / '.strata-local'
 TEMPLATES = Path(__file__).parent / 'portable'
-MODEL_NAME = 'Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-trunk40.gguf'
+MODEL_SOURCE = ROOT / 'deploy/models/qwen4-gsq'
+CONFIG_SOURCE = ROOT / 'deploy/configs/gsq.json'
+PYTHON_SOURCE = ROOT / 'deploy/runtime/python'
 
 
 def copy_file(source: Path, destination: Path) -> None:
@@ -30,7 +34,23 @@ def copy_file(source: Path, destination: Path) -> None:
 
 
 def copy_tree(source: Path, destination: Path, ignore=None) -> None:
+    if source.resolve() == destination.resolve():
+        return
     shutil.copytree(source, destination, dirs_exist_ok=True, copy_function=copy_file, ignore=ignore)
+
+
+def stage_hip(output: Path) -> None:
+    """Keep the engine staging tree only for the duration of this build."""
+    rocm = (LOCAL / 'rocm-root.txt').read_text(encoding='utf-8').strip()
+    with tempfile.TemporaryDirectory(prefix='hip-package-', dir=LOCAL) as temporary:
+        subprocess.run([
+            sys.executable, '-B', str(ROOT / 'terminal/tools/hip/package_windows.py'),
+            '--build', str(LOCAL / 'build-fork-hip102'), '--rocm', rocm,
+            '--archs', 'gfx1201', '--rocm-version', '10.2.0a20260930',
+            '--vision-cpu', str(LOCAL / 'build-fork-vision/bin/strata-vision.exe'),
+            '--out', temporary, '--no-archive',
+        ], check=True)
+        copy_tree(Path(temporary) / 'strata-windows-x64-hip', output / 'bin')
 
 
 def stage_uv(output: Path, uv: Path) -> None:
@@ -107,13 +127,14 @@ def main() -> int:
         return 0
     if (output / 'state').exists():
         raise SystemExit('Refusing to overwrite a used runtime folder. Stage to a fresh folder instead.')
+    validate_models(MODEL_SOURCE)
+    cfg = json.loads(CONFIG_SOURCE.read_text(encoding='utf-8'))
     uv = shutil.which(str(args.uv or 'uv')) or args.uv
     if not uv or not Path(uv).is_file():
         raise SystemExit('uv is required to assemble the runtime. Put uv on PATH or pass --uv PATH.')
-    engine = LOCAL / 'portable-engine/strata-windows-x64-hip'
-    if not (engine / 'strata.exe').is_file():
-        raise SystemExit('Package the HIP engine first (see BUILD-PORTABLE-R9700.cmd).')
-    copy_tree(engine, output / 'bin')
+    if not (PYTHON_SOURCE / 'python.exe').is_file():
+        raise SystemExit('The private Python runtime is required in deploy/runtime/python.')
+    stage_hip(output)
 
     spec = importlib.util.spec_from_file_location('terminal_packaging', ROOT / 'tools/packaging/package_terminal.py')
     packaging = importlib.util.module_from_spec(spec)
@@ -130,40 +151,11 @@ def main() -> int:
     (app / 'VERSION').write_text(packaging._source_version() + '\n', encoding='utf-8')
     commit = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip()
     (app / 'COMMIT').write_text(commit + '\n', encoding='utf-8')
-    copy_tree(LOCAL / 'terminal/current/python', output / 'runtime/python', shutil.ignore_patterns('__pycache__', '*.pyc'))
+    copy_tree(PYTHON_SOURCE, output / 'runtime/python', shutil.ignore_patterns('__pycache__', '*.pyc'))
     stage_uv(output, Path(uv).resolve())
     copy_file(TEMPLATES / 'portable.py', output / 'runtime/portable.py')
 
-    model = output / 'models/qwen4-gsq'
-    copy_file(LOCAL / 'models/qwen4-gsq-fork/trunk40.gguf', model / MODEL_NAME)
-    copy_file(LOCAL / 'models/qwen4-gsq-fork/expert-profile-40x256.bin', model / 'expert-profile.bin')
-    for name in ('Qwen4-35B-A3B-ngram-Q8_0.gguf', 'Qwen4-35B-A3B-mmproj-F16.gguf'):
-        copy_file(ROOT / 'models/qwen4-35b-a3b' / name, model / name)
-    copy_tree(LOCAL / 'packs/qwen4-gsq-fork', model / 'pack')
-    conversion_record = model / 'pack/compat-bf16.json'
-    record = json.loads(conversion_record.read_text(encoding='utf-8'))
-    record['source'] = 'models/qwen4-gsq/' + MODEL_NAME
-    conversion_record.write_text(json.dumps(record, indent=2) + '\n', encoding='utf-8')
-    expert_index = model / 'pack/native_experts.txt'
-    expert_index.write_text(expert_index.read_text(encoding='utf-8').replace('trunk40.gguf', MODEL_NAME), encoding='utf-8')
-    for name in ('conversions.json', 'index.txt'):
-        path = model / 'pack' / name
-        path.write_text(path.read_text(encoding='utf-8').replace('trunk40.gguf', MODEL_NAME), encoding='utf-8')
-    mtp = LOCAL / 'models/qwen4-35b-a3b/prepared/UD-IQ4_XS/mtp-rt'
-    for name in ('dense.bin', 'dense.txt', 'experts.bin', 'experts.txt'):
-        copy_file(mtp / name, model / 'mtp' / name)
-
-    cfg = json.loads((LOCAL / 'fork-gsq.json').read_text(encoding='utf-8'))
-    cfg.update(exe='bin/strata.exe', cwd='runtime/app', tokenizer='models/qwen4-gsq/pack/tokenizer',
-               lib_dirs=['bin/rocm/bin'], env={'HIP_PATH': 'bin/rocm', 'ROCM_PATH': 'bin/rocm', 'HIP_VISIBLE_DEVICES': '0'})
-    cfg.pop('log', None)
-    paths = {'--pack': 'pack', '--native': MODEL_NAME, '--native-dense-gguf': MODEL_NAME,
-             '--ple-gguf': 'Qwen4-35B-A3B-ngram-Q8_0.gguf', '--expert-profile': 'expert-profile.bin', '--mtp': 'mtp'}
-    for i, arg in enumerate(cfg['args'][:-1]):
-        if arg in paths:
-            cfg['args'][i + 1] = 'models/qwen4-gsq/' + paths[arg]
-    cfg['vision'].update(exe='bin/strata-vision.exe', model='models/qwen4-gsq/' + MODEL_NAME,
-                         mmproj='models/qwen4-gsq/Qwen4-35B-A3B-mmproj-F16.gguf')
+    stage_models(MODEL_SOURCE, output / 'models/qwen4-gsq')
     set_flag(cfg, '--ple-io', 'direct')
     write_presets(output, cfg)
     for name in ('README.txt', 'DOWNLOADS.md'):

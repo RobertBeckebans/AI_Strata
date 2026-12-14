@@ -5,6 +5,8 @@ For the current GSQ runtime with CPU vision, use deploy\START.bat or a
 context-specific launcher in deploy\. Status: deploy\STATUS.bat.
 Stop: deploy\STOP.bat. See R9700-FORK-START.txt for current instructions.
 The portable launchers use the included uv and Python runtime.
+The historical prepared model and pack described below are no longer
+retained. Current startup and packaging use deploy/models/qwen4-gsq.
 
 This file records the earlier release-engine test. Its separate root-level
 start/status/stop launchers have been removed. The following model and
@@ -24,9 +26,10 @@ Original model inputs:
   models\qwen4-35b-a3b\Qwen4-35B-A3B-UD-IQ4_XS-00002-of-00002.gguf
 DOWNLOADS.md records sources, revisions and checksums. Both shards are
 needed to reuse this model. They are not required to run the GSQ package.
-Prepared files, the release AMD engine and private Python are stored in
-.strata-local. This older launcher also stores profiles and runtime state
-under %LOCALAPPDATA%\Strata. No global PATH entry was installed.
+The prepared files, downloaded release engine and separate Terminal/Python
+installation have been removed from .strata-local. The old launcher used
+profiles and runtime state under %LOCALAPPDATA%\Strata. No global PATH
+entry was installed.
 
 The release import path rejected the available GSQ-RCO-IQ3_XXS input:
 unknown quantization and an expected second GSQ shard were reported.
@@ -34,13 +37,8 @@ The available model instead has a separate n-gram table. That is why the
 earlier setup used UD-IQ4_XS. The current fork configuration supplies the
 prepared GSQ trunk and explicit --ple-gguf table; see R9700-FORK-START.txt.
 
-Historical management commands from the repository root:
-  .\strata-local.cmd launch --status
-  .\strata-local.cmd launch --preset R9700-Qwen4-128K --stop
-  .\strata-local.cmd doctor --profile "%LOCALAPPDATA%\Strata\launch\r9700-qwen4-128k.json"
-These commands address the older release setup, not the current portable
-server. Both setups use port 8081. Stop your active profile before manually
-switching; do not assume two large models will fit in VRAM together.
+The obsolete strata-local.cmd wrapper has also been removed. Use the
+current deploy/ launchers; this historical setup is no longer installed.
 
 The original API smoke script is .strata-local\smoke_test.py and its result
 is .strata-local\smoke-results.json. It was written for this older model.
