@@ -1,10 +1,10 @@
-# Strata: Qwen4-35B-A3B on CUDA and Radeon HIP
+# Strata Portable for Windows
 
-This repository builds on [Niko1221/Strata](https://github.com/Niko1221/Strata) and the [alesha-pro Qwen4 CUDA fork](https://github.com/alesha-pro/Strata). The `radeon` branch adds a portable Windows runtime for Radeon AI PRO R9700 with GSQ weights, CPU vision, MTP and offline uv launchers.
+This repository builds on [Niko1221/Strata](https://github.com/Niko1221/Strata) and the [alesha-pro Qwen4 CUDA fork](https://github.com/alesha-pro/Strata). The `portable` branch runs Qwen4-35B-A3B from one folder on Windows. The AMD HIP and NVIDIA CUDA engines share the same GSQ weights, CPU vision encoder, MTP head and offline uv launchers.
 
-[Portable quick start](#radeon-portable-runtime-windows) · [Models](#models) · [CUDA](#cuda-support) · [Validation](#validation) · [Upstream](#upstream-and-remotes)
+[Portable quick start](#portable-runtime-windows) · [Models](#models) · [CUDA](#cuda-support) · [Validation](#validation) · [Upstream](#upstream-and-remotes)
 
-## Radeon portable runtime (Windows)
+## Portable runtime (Windows)
 
 The prepared `deploy/` folder contains the HIP engine, AMD libraries, `uv.exe`, private Python, the Python server, model weights, the n-gram table, CPU vision and MTP. A CUDA engine and its libraries can be added under `bin/cuda/`, sharing the same models, Python and CPU vision encoder. Launch configurations, `.bat`/`.sh` starters and instructions under `deploy/` are tracked in Git. Binaries, Python/server payload, models, the generated manifest and runtime state are assembled locally and excluded from Git. A fresh checkout contains the launch files but still needs the runtime payload before they can run.
 
@@ -133,9 +133,9 @@ This checkout uses these remote names:
 |---|---|---|
 | `upside` | [Niko1221/Strata](https://github.com/Niko1221/Strata) | Original upstream |
 | `origin` | [alesha-pro/Strata](https://github.com/alesha-pro/Strata) | Qwen4 CUDA optimization fork |
-| `rb` | [RobertBeckebans/AI_Strata](https://github.com/RobertBeckebans/AI_Strata) | Radeon work repository |
+| `rb` | [RobertBeckebans/AI_Strata](https://github.com/RobertBeckebans/AI_Strata) | Portable deployment fork |
 
-After fetching `upside` on **2026-12-06**, `upside/main` was at `209be8e61` and was already an ancestor of `radeon`. There were no upstream-only commits to merge.
+The `portable` branch started from `radeon` at `50853537d`. It includes the CUDA fork through `ead3842d1`. We review changes from `upside` individually to keep the portable launchers and the shared model layout working.
 
 Check again before a future update:
 
