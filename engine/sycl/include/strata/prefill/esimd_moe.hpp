@@ -13,10 +13,22 @@
 #pragma once
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
+#include <cstring>
 
 namespace strata::prefill::i8 {
 
 constexpr int kMaxGroup = 16;
+
+/// Experimental IQ2_XXS gate/up coverage. Unset/0 keeps the previous format set.
+/// Quantized activations change rounding; this is not an FP16-exact path.
+inline bool iq2_xxs_enabled() {
+    static const bool enabled = [] {
+        const char* value = std::getenv("STRATA_SYCL_IQ2_XXS_I8");
+        return value != nullptr && std::strcmp(value, "1") == 0;
+    }();
+    return enabled;
+}
 
 /// Per group: the experts' row counts and where their (8-row padded) tiles start.
 struct Layout {
@@ -78,5 +90,13 @@ void swiglu_quantize(const float* GU, const Layout& lo, int n_ff, int8_t* Hq, fl
 /// Dm[row][n_embd] (FP32) = Hq . down^T, down rows (n_embd of them, K = n_ff) in ggml type d_type at blob[i] + down_off.
 bool down(int d_type, const uint8_t* const* blob, size_t down_off, int n_embd, const Layout& lo, int n_ff, const int8_t* Hq,
           const float* dh, float* Dm, void* stream);
+
+/// All-resident Battlemage GPU-grouped ESIMD INT8 DPAS projection across all experts in one pass
+/// (zero host syncs, zero CPU grouping, 1-shot token quantize, 1 GU launch + 1 SwiGLU launch + 1 Down launch).
+bool device_project_all(int gu_type, int d_type,
+                        const uint8_t* const* weights_dev, const int32_t* offsets_dev, const int32_t* tokens_dev,
+                        int n_experts, int n_tokens, int n_entries,
+                        size_t up_off, size_t down_off, int n_embd, int n_ff,
+                        const float* mixed_f32, float* gu_f32, float* dm_f32, void* stream);
 
 }  // namespace strata::prefill::i8

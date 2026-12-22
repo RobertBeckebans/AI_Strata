@@ -15,16 +15,15 @@ namespace {
 // measured round times replace it). Between the RTX 5070's measured curves: +10 ms per token with every missed expert
 // on the CPU (bench/results/2026-09-27-spec/window-cost), flatter with the default CPU/DMA split.
 // (sizes 9-16, above the measured curves: +0.4 a token)
-// (a 32 / 64-row build: sizes 17+ go on at +0.4 a token; the measured round times replace them as for the rest)
-constexpr double kShape16[17] = {0.0, 1.0, 1.35, 1.7, 2.05, 2.45, 2.85, 3.25, 3.6, 4.0, 4.4, 4.8, 5.2, 5.6, 6.0, 6.4, 6.8};
-struct ShapeTable {
-    double v[DraftPolicy::kMaxT + 1] = {};
-    constexpr ShapeTable() {
-        for (int t = 0; t <= DraftPolicy::kMaxT; ++t) v[t] = t <= 16 ? kShape16[t] : kShape16[16] + 0.4 * (t - 16);
-    }
-    constexpr double operator[](int t) const { return v[t]; }
-};
-constexpr ShapeTable kShape{};
+constexpr double kShape[DraftPolicy::kMaxT + 1] = {
+    0.00, 1.00, 1.35, 1.70, 2.05, 2.45, 2.85, 3.25, 3.60,
+    4.00, 4.40, 4.80, 5.20, 5.60, 6.00, 6.40, 6.80, 6.90,
+    7.00, 7.10, 7.20, 7.30, 7.40, 7.50, 7.60, 7.70, 7.80,
+    7.90, 8.00, 8.10, 8.20, 8.30, 8.40, 8.50, 8.60, 8.70,
+    8.80, 8.90, 9.00, 9.10, 9.20, 9.30, 9.40, 9.50, 9.60,
+    9.70, 9.80, 9.90, 10.00, 10.10, 10.20, 10.30, 10.40, 10.50,
+    10.60, 10.70, 10.80, 10.90, 11.00, 11.10, 11.20, 11.30, 11.40,
+    11.50, 11.60};
 constexpr double kCostAlpha = 0.1;    // EMA weight of a new round time
 constexpr double kTokAlpha = 0.05;    // EMA weight of a new MTP window outcome
 constexpr double kCalDecay = 0.995;   // the MTP probability -> acceptance table fades slowly
@@ -309,7 +308,7 @@ bool read_cost_file(const std::string& path, const std::string& key, CostFile& o
             int rb = -1;
             unsigned long long m = 0;
             if (std::sscanf(line.c_str(), "real %d %llu", &rb, &m) != 2 || rb < 0 || rb >= CostLearner::kCtxBuckets) { why = "a malformed real mark"; return false; }
-            out.real[(size_t) rb] = (uint64_t) m;
+            out.real[(size_t) rb] = m;
             continue;
         }
         if (line.rfind("cal ", 0) == 0) {
@@ -479,10 +478,14 @@ void DraftPolicy::set_fixed_costs(const double* ms, int n, int bucket) {
     }
 }
 
-void DraftPolicy::set_sizes(const SizeMask& mask) { sizes_ = mask; sizes_.set(1); }
+void DraftPolicy::set_sizes(uint64_t mask, uint64_t mask_hi) {
+    sizes_ = mask | 2ull;
+    sizes_hi_ = (mask == ~0ull && mask_hi == 0) ? ~0ull : mask_hi;
+}
 
 void DraftPolicy::disable(int t) {
-    if (t > 1 && t <= kMaxT) sizes_.clear(t);
+    if (t > 1 && t < 64) sizes_ &= ~(1ull << t);
+    else if (t >= 64 && t <= kMaxT) sizes_hi_ &= ~(1ull << (t - 64));
 }
 
 int DraftPolicy::fit(int t) const {
@@ -582,59 +585,10 @@ double DraftPolicy::mtp_tokens(int t) const {
     return 1.0 + 0.7 * (t - 1);       // before any MTP window of this size: a typical acceptance
 }
 
-namespace {
-bool wide_backoff_on() {
-    static const bool on = [] { const char* e = std::getenv("STRATA_WIDE_BACKOFF"); return !(e != nullptr && e[0] == '0'); }();
-    return on;
-}
-// dec2 (STRATA_LOOKUP_REAL): a lookup width's expected tokens are capped by what its lookups committed (a running
-// mean after kLookupRealN of them); the per-token survival model alone over-promised 16-row lookups on code edits
-bool lookup_real_on() {
-    // on by default in a 32 / 64-row build (kPolicyMaxT > 16); STRATA_LOOKUP_REAL=0 off, =1 on in any build
-    static const bool on = [] { const char* e = std::getenv("STRATA_LOOKUP_REAL");
-                                return e != nullptr && e[0] != '\0' ? e[0] == '1' : kPolicyMaxT > 16; }();
-    return on;
-}
-constexpr double kLookupRealN = 4.0;
-}  // namespace
-
-int DraftPolicy::wide_cap() const {
-    return max_t_ > 16 && rounds_ < wide_until_ ? 16 : max_t_;
-}
-
-void DraftPolicy::note_wide(int t, int accepted) {
-    if (t <= 16 || !wide_backoff_on()) return;
-    // a wide window paid if its tokens per ms beat what a 16-row window would have committed (at most 16) at its cost:
-    // a miss below 16 * cost(t) / cost(16) tokens (16 where the costs are not known or not wider)
-    const double c16 = cost_ms(16), ct = cost_ms(t);
-    const double need = c16 > 0.0 && ct > c16 ? 16.0 * ct / c16 : 16.0;
-    if ((double) (accepted + 1) < need) {
-        if (++wide_miss_ >= 2) {
-            wide_until_ = rounds_ + wide_cool_;
-            wide_cool_ = std::min(wide_cool_ * 2.0, 512.0);
-            wide_miss_ = 0;
-        }
-    } else {
-        wide_miss_ = 0;
-        wide_cool_ = 32;
-    }
-}
-
 DraftPolicy::Pick DraftPolicy::choose(int t_mtp, int lookup_k, int match, int pad_cap) const {
     Pick p;
     p.t = std::clamp(t_mtp, 1, max_t_);
     if (lookup_k <= 0) return p;
-    // the wide-window back-off (note_wide): while it holds, the lookup's proposal is read as at most 15 tokens
-    lookup_k = std::min(lookup_k, wide_cap() - 1);
-    // --lookup-long-match: a long, reliable match takes the widest window its proposal fills (set_long_match)
-    if (long_match_ > 0 && match >= long_match_ && lookup_rate(match) >= long_q_) {
-        const int t = fit(std::min(lookup_k, max_t_ - 1) + 1);
-        if (t > p.t) {
-            p.lookup = true;
-            p.t = t;
-            return p;
-        }
-    }
     if (learning_ && !fixed_) {   // a learning stretch measures the sizes it has too few rounds of, when a proposal is long enough for one
         const int s = explore_size(lookup_k, pad_cap);
         if (s > 0) {
@@ -652,21 +606,22 @@ DraftPolicy::Pick DraftPolicy::choose(int t_mtp, int lookup_k, int match, int pa
         qi *= q;
         e += qi;
         if (!allowed(k + 1)) continue;
-        const double ek = lookup_real_on() && lk_n_[k + 1] >= kLookupRealN ? std::min(e, lk_tok_[k + 1]) : e;
-        const double r = ek / cost_ms(k + 1);
+        const double r = e / cost_ms(k + 1);
         if (r > best) { best = r; best_t = k + 1; }
     }
     const int t_full = fit(std::min(lookup_k, max_t_ - 1) + 1);
+    const bool need_probe = !fixed_ && t_full > 1 &&
+                            (cost_n_[bk_][t_full] - delayed_n_[bk_][t_full] + tried_[bk_][t_full] < kProbes || stale(t_full));
     if (best_t > 0 && best > base * (1.0 + margin_)) {
         p.lookup = true;
         p.t = best_t;
-        // a wider size whose cost has gone stale is re-measured, so one slow stretch cannot price it out for good
-        if (best_t < t_full && q >= 0.85 && stale(t_full)) p.t = t_full;
+        // a wider size that is unmeasured or whose cost has gone stale is measured, so a guessed prior or one slow stretch cannot price it out for good
+        if (best_t < t_full && q >= 0.85 && need_probe) p.t = t_full;
         return p;
     }
     // a guessed cost can keep the policy from ever measuring a size: the first few times a confident lookup would
     // need a size not measured yet, it is tried (verification keeps the output; only the one round's speed is at stake)
-    if (!fixed_ && t_full > p.t && t_full > 1 && (cost_n_[bk_][t_full] - delayed_n_[bk_][t_full] + tried_[bk_][t_full] < kProbes || stale(t_full)) && q >= 0.85) {
+    if (t_full > p.t && need_probe && q >= 0.85) {
         p.lookup = true;
         p.t = t_full;
     }
@@ -724,6 +679,12 @@ void DraftPolicy::reset_learning() {
 }
 
 void DraftPolicy::observe(bool lookup, int t, int accepted, int match, double round_ms) {
+    // A shared batch window has no per-slot time. Count its lookup once, just
+    // like a committed proposal, without adding a sample to the cost model.
+    if (lookup && round_ms == 0.0 && !fixed_) {
+        observe_committed(lookup, t, accepted, match);
+        return;
+    }
     t = std::clamp(t, 1, kMaxT);
     if (learning_ && round_ms > 0) learner_.add(bk_, t, round_ms, busy_age_);
     if (calib_on_ && round_ms > 0) calib_add(bk_, t, round_ms, busy_age_);
@@ -736,10 +697,6 @@ void DraftPolicy::observe(bool lookup, int t, int accepted, int match, double ro
     }
     rounds_ += 1.0;
     if (lookup) {
-        note_wide(t, accepted);
-        const double a_lk = std::max(0.1, 1.0 / (lk_n_[t] + 1.0));
-        lk_tok_[t] = lk_n_[t] > 0 ? (1.0 - a_lk) * lk_tok_[t] + a_lk * (accepted + 1.0) : accepted + 1.0;
-        lk_n_[t] += 1.0;
         const int b = bucket(match);
         ok_[b] = kDecay * ok_[b] + accepted;
         bad_[b] = kDecay * bad_[b] + (accepted < t - 1 ? 1.0 : 0.0);
@@ -776,7 +733,7 @@ void DraftPolicy::apply_table() {
         // as a forward pass alone does, made one 20 ms 2-row price of the srv118 table the price of every size from 2 to 7 rows and the policy took 12-row windows);
         // a real size above an unreached next size is left, and the forward pass then lifts that guess to it
         for (int t = n - 1; t >= 1; --t) {
-            const bool real_t = real_[(size_t) k] >> (t - 1) & 1ull, real_next = real_[(size_t) k] >> t & 1ull;
+            const bool real_t = real_[(size_t) k] >> (t - 1) & 1ull, real_next = (real_[(size_t) k] >> t) & 1ull;
             if (cost_[(size_t) k][(size_t) t] > cost_[(size_t) k][(size_t) t + 1] && (!real_t || real_next))
                 cost_[(size_t) k][(size_t) t] = cost_[(size_t) k][(size_t) t + 1];
         }
@@ -791,8 +748,8 @@ void DraftPolicy::start_calibration(bool state_effect, const std::array<uint64_t
     reqs_ = std::max(reqs, 0);
     calib_fresh_only_ = state_effect;
     real_ = real;
-    cal_ = cal;
-    real_cost_ = real_cost;
+    *cal_ = cal;
+    *real_cost_ = real_cost;
     for (int k = 0; k < kCtxBuckets; ++k)   // a mark without a cost (a damaged file) is no mark
         for (int t = 1; t <= kMaxT; ++t)
             if ((real_[(size_t) k] >> (t - 1) & 1ull) && !(real_cost_[(size_t) k][(size_t) t] > 0.0)) real_[(size_t) k] &= ~(1ull << (t - 1));
@@ -814,15 +771,15 @@ void DraftPolicy::start_passive(const CostFile& cf, int n) {
     calib_fresh_only_ = true;   // see the header: only the first seconds of a busy run count, no detection of a load-time effect
     real_ = {};
     real_[0] = cf.real[0];
-    cal_ = {};
+    cal_.clear();
     cal_[0] = cf.cal[0];
-    real_cost_ = {};
+    real_cost_.clear();
     real_cost_[0] = cf.real_cost[0];
-    learned_ = {};
+    learned_.clear();
     fixed_n_ = {};
     fixed_n_[0] = std::clamp(n, 1, kMaxT);
     for (int t = 1; t <= kMaxT; ++t)   // a mark without a cost (a damaged file) is no mark; a size past the table length is none
-        if ((real_[0] >> (t - 1) & 1u) && (!(real_cost_[0][(size_t) t] > 0.0) || t > fixed_n_[0])) real_[0] &= ~(1ull << (t - 1));
+        if ((real_[0] >> (t - 1) & 1ull) && (!(real_cost_[0][(size_t) t] > 0.0) || t > fixed_n_[0])) real_[0] &= ~(1ull << (t - 1));
     reqs_ = std::max(cf.reqs, 0);
     held_table_ = true;
     fixed_ = false;
@@ -919,7 +876,7 @@ bool DraftPolicy::calibrate(CostFile& cf, std::string& report) {
                 else std::snprintf(b, sizeof b, "%s%d rows real %.2f", report.empty() ? "" : ", ", t, v);
                 report += b;
                 real_cost_[(size_t) k][(size_t) t] = v;
-                real_[(size_t) k] |= 1u << (t - 1);
+                real_[(size_t) k] |= 1ull << (t - 1);
                 replaced = true;
             }
             a = CalAcc{};   // replaced, or disturbed (rounds dropped, collected again)
@@ -976,7 +933,6 @@ void DraftPolicy::observe_committed(bool lookup, int t, int accepted, int match)
     if (lookup) {
         tried_[bk_][t] += 1.0;
         last_[bk_][t] = rounds_;   // tried now: not stale within this generation
-        note_wide(t, accepted);
         const int b = bucket(match);
         ok_[b] = kDecay * ok_[b] + accepted;
         bad_[b] = kDecay * bad_[b] + (accepted < t - 1 ? 1.0 : 0.0);

@@ -26,14 +26,49 @@
 // between requests of one run; whole-run means of three runs agreed within 0.3-1.8 %, phaseA-tests/par/RESULTS-REPEAT.md).
 #pragma once
 
-#include "strata/kernels/window_limits.hpp"
-
 #include <array>
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <vector>
 
 namespace strata::spec {
+
+namespace detail {
+/// Value-semantics heap container keeping wide-window (kMaxT=64) lookup tables off thread stacks
+/// (Windows MSVC defaults to a 1 MiB stack, where inline 64-row tables overflowed engine_main and tests).
+template <typename T>
+struct HeapBox {
+    std::unique_ptr<T> p;
+    HeapBox() : p(std::make_unique<T>()) {}
+    HeapBox(const HeapBox& o) : p(o.p ? std::make_unique<T>(*o.p) : std::make_unique<T>()) {}
+    HeapBox(HeapBox&&) noexcept = default;
+    HeapBox& operator=(const HeapBox& o) {
+        if (this != &o) {
+            if (!o.p) clear();
+            else if (!p) p = std::make_unique<T>(*o.p);
+            else *p = *o.p;
+        }
+        return *this;
+    }
+    HeapBox& operator=(HeapBox&&) noexcept = default;
+    void clear() {
+        if (!p) p = std::make_unique<T>();
+        else *p = T{};
+    }
+    T& operator*() { return *p; }
+    const T& operator*() const { return *p; }
+    T* operator->() { return p.get(); }
+    const T* operator->() const { return p.get(); }
+    operator const T&() const { return *p; }
+    auto& operator[](size_t i) { return (*p)[i]; }
+    const auto& operator[](size_t i) const { return (*p)[i]; }
+    auto begin() { return p->begin(); }
+    auto end() { return p->end(); }
+    auto begin() const { return p->begin(); }
+    auto end() const { return p->end(); }
+};
+}  // namespace detail
 
 /// The round times of a learning stretch, by context bucket and window size, for a fixed cost table.  Keeps up to kKeep
 /// samples per (bucket, size) in arrival order.
@@ -46,27 +81,9 @@ namespace strata::spec {
 /// ones ("late"); the table uses the fresh rounds only when the late ones differ from them by more than kStateTol in some size that has min_n of
 /// both (a state effect), and all rounds otherwise (the engine does not need the split on a machine that has no such difference, and more rounds
 /// measure the rare sizes better).
-// The window sizes a lookup or chained window may use (bit t = size t, t = 0..127): sizes up to 64 in a wide build.
-struct SizeMask {
-    uint64_t w[2] = {~0ull, ~0ull};
-    static SizeMask none() { SizeMask m; m.w[0] = m.w[1] = 0; return m; }
-    bool test(int t) const { return t >= 0 && t < 128 && ((w[t >> 6] >> (t & 63)) & 1ull); }
-    void set(int t) { if (t >= 0 && t < 128) w[t >> 6] |= 1ull << (t & 63); }
-    void clear(int t) { if (t >= 0 && t < 128) w[t >> 6] &= ~(1ull << (t & 63)); }
-    /// sizes 0..t only
-    SizeMask upto(int t) const {
-        SizeMask m = *this;
-        for (int i = t + 1; i < 128; ++i) m.clear(i);
-        return m;
-    }
-};
-
-/// The largest window the policy handles: 16, or the build's window rows when they are more (a 32 / 64-row build).
-inline constexpr int kPolicyMaxT = strata::kernels::kWindowMaxT > 16 ? strata::kernels::kWindowMaxT : 16;
-
 class CostLearner {
 public:
-    static constexpr int kMaxT = kPolicyMaxT;
+    static constexpr int kMaxT = 64;
     static constexpr int kCtxBuckets = 3;
     static constexpr int kKeep = 4096;
     static constexpr double kFreshS = 6.0;    ///< a round is fresh when the engine has been busy for at most this long (M5 Max: flat to 7.5 s, +3 % at 7.5-10 s)
@@ -119,8 +136,8 @@ public:
 private:
     /// The samples of every size of `bucket` that the table uses: the fresh ones, or fresh + late.
     std::array<std::vector<float>, kMaxT + 1> sets(int bucket, bool pooled) const;
-    std::array<std::array<std::vector<float>, kMaxT + 1>, kCtxBuckets> s_{};       // fresh
-    std::array<std::array<std::vector<float>, kMaxT + 1>, kCtxBuckets> late_s_{};  // late
+    detail::HeapBox<std::array<std::array<std::vector<float>, kMaxT + 1>, kCtxBuckets>> s_{};       // fresh
+    detail::HeapBox<std::array<std::array<std::vector<float>, kMaxT + 1>, kCtxBuckets>> late_s_{};  // late
     int64_t rounds_ = 0;
     int64_t late_ = 0;
 };
@@ -154,7 +171,7 @@ struct CostFile {
     bool fresh = false;   ///< a file with no table yet: the real rounds of the sizes are being collected while live costs decide (DraftPolicy::start_passive); no "bucket" lines
     bool state_effect = false;   ///< the learning stretch showed a load-time effect: only fresh real rounds are counted
     std::array<uint64_t, CostLearner::kCtxBuckets> real{};   ///< bit t-1: the cost of size t is a median of real rounds, no longer the learned one
-    std::array<std::array<CalAcc, CostLearner::kMaxT + 1>, CostLearner::kCtxBuckets> cal{};   ///< real rounds collected so far for the sizes not yet replaced
+    detail::HeapBox<std::array<std::array<CalAcc, CostLearner::kMaxT + 1>, CostLearner::kCtxBuckets>> cal{};   ///< real rounds collected so far for the sizes not yet replaced
     std::array<std::array<double, CostLearner::kMaxT + 1>, CostLearner::kCtxBuckets> real_cost{};   ///< the cost of a size marked real (the table lines keep the learned costs)
 };
 /// false (with `why` for the log) when the file is missing, unreadable, malformed or truncated, or was learned under another key: the caller
@@ -169,7 +186,7 @@ void mark_learned_real(CostFile& cf);
 
 class DraftPolicy {
 public:
-    static constexpr int kMaxT = kPolicyMaxT;
+    static constexpr int kMaxT = 64;
     static constexpr int kBuckets = 4;
     static constexpr int kCtxBuckets = 3;   // STRATA_SPEC_COST: row costs per context length (< 6K, < 24K, longer)
 
@@ -233,13 +250,6 @@ public:
     bool fixed() const { return fixed_; }
     /// Learning a fixed table: every timed round also goes to learner() (raw round time, in its context bucket).  Off by default.
     void set_learning(bool on) { learning_ = on; }
-    /// --lookup-long-match M (0 = off): a lookup proposal whose context match is at least M tokens long, at a lookup acceptance
-    /// rate of at least `q`, takes the largest allowed window it fills, whatever the costs say.  The E/cost comparison is a
-    /// near-tie between 8 and 16 rows on edits (E(15)/c(16) ~ E(7)/c(8)), so live cost noise flipped it between runs; this
-    /// makes the choice a function of the token history alone.
-    /// The lookup acceptance rate (lookup_rate(match), 0..1) a long match must also have for --lookup-long-match.
-    static constexpr double kLongMatchMinRate = 0.9;
-    void set_long_match(int m, double min_rate = kLongMatchMinRate) { long_match_ = m; long_q_ = min_rate; }
     bool learning() const { return learning_; }
     /// Measuring the sizes the policy can pick (learning only): after kExploreAfter timed rounds, a lookup proposal (padded with filler rows up to
     /// pad_cap when the caller allows it, else long enough as it is) takes the window of a size that has fewer than kExploreN samples in the
@@ -304,13 +314,17 @@ public:
     const CostLearner& learner() const { return learner_; }
 
     /// The window sizes a lookup or chained window may use, as a bit mask (bit t = size t; bit 1 is always kept).
-    void set_sizes(const SizeMask& mask);
+    void set_sizes(uint64_t mask, uint64_t mask_hi = 0);
     void disable(int t);                   // drop one size (its window graph did not fit)
-    bool allowed(int t) const { return t >= 1 && t <= max_t_ && sizes_.test(t); }
+    bool allowed(int t) const {
+        if (t < 1 || t > max_t_) return false;
+        return t < 64 ? (((sizes_ >> t) & 1ull) != 0) : (((sizes_hi_ >> (t - 64)) & 1ull) != 0);
+    }
     /// The largest allowed size <= t (1 if none).
     int fit(int t) const;
     int max_t() const { return max_t_; }
-    const SizeMask& sizes() const { return sizes_; }
+    uint64_t sizes() const { return sizes_; }
+    uint64_t sizes_hi() const { return sizes_hi_; }
     /// COST-AWARE MTP WINDOW (STRATA_SPEC_COST=1): the MTP chain is drafted one step at a time; after draft j (probability p_j)
     ///   E_j = 1 + q_0 + .. + q_j,  q_i = prod_{k<=i} a(p_k)   a() = the acceptance measured for MTP drafts of that probability
     /// is the expected tokens of the window of j + 2 rows, worth E_j / cost(j + 2) tokens per ms (cost() = the measured round time of
@@ -337,40 +351,29 @@ private:
 
     int max_t_;
     double margin_;
-    SizeMask sizes_;                                       // allowed window sizes (bit t)
-    std::array<std::array<double, kMaxT + 1>, kCtxBuckets> cost_{}, cost_n_{};   // round ms by context bucket and window size
+    uint64_t sizes_ = ~0ull;
+    uint64_t sizes_hi_ = ~0ull;                               // allowed window sizes (bit t)
+    detail::HeapBox<std::array<std::array<double, kMaxT + 1>, kCtxBuckets>> cost_{}, cost_n_{};   // round ms by context bucket and window size
     int bk_ = 0;                                           // the current context bucket
     std::array<double, kMaxT + 1> mtp_tok_{}, mtp_n_{};    // tokens committed by MTP windows of that size
-    std::array<double, kMaxT + 1> lk_tok_{}, lk_n_{};      // tokens committed by lookup windows of that size (STRATA_LOOKUP_REAL)
     std::array<double, kBuckets> ok_{}, bad_{};            // lookup drafts accepted / windows cut short, decayed
     std::array<double, kBuckets> cok_{}, cbad_{};          // chained lookup drafts, the same (reached rounds only)
     double rounds_ = 0;                                    // rounds observed so far
     bool robust_ = false;
-    int long_match_ = 0;                                   // --lookup-long-match (0 = off)
-    // dec2 (a 32 / 64-row build): the wide-window back-off.  A lookup window past 16 rows that commits fewer tokens than a
-    // 16-row window would at its cost (accepted + 1 < 16 * cost(t) / cost(16)) is a miss; two misses in a row keep the lookup at 16 rows for wide_cool_ rounds
-    // (32, doubling on each repeat up to 512; a wide window that pays resets both).  Counted in tokens, not time, so a run
-    // repeats.  It never fires in an 8 / 16-row build (no size past 16); STRATA_WIDE_BACKOFF=0 turns it off.
-    void note_wide(int t, int accepted);
-    int wide_cap() const;
-    int wide_miss_ = 0;
-    double wide_until_ = 0;
-    double wide_cool_ = 32;
-    double long_q_ = kLongMatchMinRate;                  // lookup acceptance rate a long match needs
     bool fixed_ = false;                                   // set_fixed_costs: no round time changes a cost
     bool learning_ = false;                                // set_learning: round times also go to learner_
     double busy_age_ = -1.0;                               // set_busy_age
     bool calib_on_ = false, calib_dirty_ = false, calib_fresh_only_ = false;
     std::array<int, kCtxBuckets> fixed_n_{};               // the length of each bucket's fixed table
     std::array<uint64_t, kCtxBuckets> real_{};
-    std::array<std::array<CalAcc, kMaxT + 1>, kCtxBuckets> cal_{};
-    std::array<std::array<double, kMaxT + 1>, kCtxBuckets> learned_{}, real_cost_{};   // the table as fixed (learned); the cost of each real size
+    detail::HeapBox<std::array<std::array<CalAcc, kMaxT + 1>, kCtxBuckets>> cal_{};
+    detail::HeapBox<std::array<std::array<double, kMaxT + 1>, kCtxBuckets>> learned_{}, real_cost_{};   // the table as fixed (learned); the cost of each real size
     int reqs_ = 0;                                         // requests that ran while the table was held back (the file keeps it)
     bool passive_ = false;                                 // start_passive: no learned table until the take-over (learned_ is zero before it)
     void take_over_passive();   // the learned cost of every size not real: the live cost now (a real one keeps its own); then use_table()
     bool held_table_ = false;                              // a table is loaded but not used yet: live costs decide (see table_held())
     bool live_saved_ = false;
-    std::array<std::array<double, kMaxT + 1>, kCtxBuckets> live_cost_{}, live_n_{};   // the live costs as they were when the table was set
+    detail::HeapBox<std::array<std::array<double, kMaxT + 1>, kCtxBuckets>> live_cost_{}, live_n_{};   // the live costs as they were when the table was set
     void calib_add(int bucket, int t, double ms, double age);
     void apply_table();
     void hold_table();       // back to the live costs (fixed_ off) for the buckets that have a table
@@ -384,10 +387,10 @@ private:
     double clamp_sample(int t, double ms) const;
     static constexpr int kPBuckets = 8;
     std::array<double, kPBuckets> pa_ok_{}, pa_n_{};       // MTP drafts reached / accepted by probability bucket (decayed)
-    std::array<std::array<double, kMaxT + 1>, kCtxBuckets> last_{};   // the round at which each size was last measured
-    // Gated proposals (observe_committed / defer_cost / apply_costs); all zero or empty on any other path.
-    std::array<std::array<double, kMaxT + 1>, kCtxBuckets> tried_{};      // lookup windows of that size run with no time yet
-    std::array<std::array<double, kMaxT + 1>, kCtxBuckets> delayed_n_{};  // of cost_n_: times applied by apply_costs (not new probes)
+    detail::HeapBox<std::array<std::array<double, kMaxT + 1>, kCtxBuckets>> last_{};   // the round at which each size was last measured
+    // Untimed lookups and gated proposals (observe_committed / defer_cost / apply_costs).
+    detail::HeapBox<std::array<std::array<double, kMaxT + 1>, kCtxBuckets>> tried_{};      // lookup windows of that size run with no time yet
+    detail::HeapBox<std::array<std::array<double, kMaxT + 1>, kCtxBuckets>> delayed_n_{};  // of cost_n_: times applied by apply_costs (not new probes)
     struct HeldCost { int64_t end; int bucket; int t; double ms; double age; };
     std::vector<HeldCost> held_;                                          // defer_cost, oldest first
 };

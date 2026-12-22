@@ -7,10 +7,13 @@
 #include "strata/sycl_queue.hpp"
 #include "strata/core/expert_cache.hpp"
 #include "strata/core/uma.hpp"
+#if defined(STRATA_HAVE_Q4S)
+#include "strata/kernels/cpu/expert_layout.hpp"   // (the Q4S pack rule of fill_slot*)
+#endif
 
 // #533's segmented cache uses CUDA's virtual memory management (cuMem*): not on HIP, neither the RDNA backend nor
 // the gfx906 compat build (PR #638), which compiles this file as HIP without STRATA_USE_HIP
-#define STRATA_EC_NO_VMM 1   // SYCL port: no driver virtual memory management on Level Zero (--vram-elastic is CUDA-only, #533)
+#define STRATA_EC_NO_VMM 1   // The CUDA elastic cache is separate from the fixed SYCL arena below.
 
 #if !defined(STRATA_EC_NO_VMM)
    // #533: the virtual memory management types (the functions come through the
@@ -25,8 +28,129 @@
 #include <cstdlib>
 #include <utility>
 #include <cstring>
+#if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
+
+#if defined(_WIN32) && __has_include(<sycl/ext/oneapi/virtual_mem/virtual_mem.hpp>)
+#define STRATA_SYCL_FIXED_EXPERT_ARENA 1
+#include <dxgi1_4.h>
+#include <wrl/client.h>
+#include <sycl/ext/oneapi/virtual_mem/virtual_mem.hpp>
+#endif
 
 namespace strata::core {
+
+#if defined(STRATA_SYCL_FIXED_EXPERT_ARENA)
+namespace vm = sycl::ext::oneapi::experimental;
+
+namespace {
+Microsoft::WRL::ComPtr<IDXGIAdapter3> find_uma_adapter() {
+    using CreateFactory = HRESULT(WINAPI*)(REFIID, void**);
+    static const auto module = LoadLibraryW(L"dxgi.dll");
+    const auto create = module
+        ? reinterpret_cast<CreateFactory>(GetProcAddress(module, "CreateDXGIFactory1")) : nullptr;
+    Microsoft::WRL::ComPtr<IDXGIFactory1> factory;
+    if (!create || FAILED(create(__uuidof(IDXGIFactory1), reinterpret_cast<void**>(factory.GetAddressOf()))))
+        return {};
+    const auto device = dpct::get_current_device().get_device_info();
+    Microsoft::WRL::ComPtr<IDXGIAdapter3> found;
+    for (UINT i = 0; ; ++i) {
+        Microsoft::WRL::ComPtr<IDXGIAdapter1> adapter;
+        if (FAILED(factory->EnumAdapters1(i, adapter.GetAddressOf()))) break;
+        DXGI_ADAPTER_DESC1 desc{};
+        if (FAILED(adapter->GetDesc1(&desc)) || desc.VendorId != 0x8086 ||
+            desc.DeviceId != static_cast<UINT>(device.get_device_id())) continue;
+        if (found || FAILED(adapter.As(&found))) return {};
+    }
+    return found;
+}
+
+IDXGIAdapter3* uma_adapter() {
+    static const auto adapter = find_uma_adapter();
+    return adapter.Get();
+}
+}  // namespace
+
+class SyclFixedExpertArena {
+public:
+    explicit SyclFixedExpertArena(sycl::queue& queue) : context_(queue.get_context()) {}
+    ~SyclFixedExpertArena() {
+        if (!address_) return;
+        try {
+            std::size_t offset = 0;
+            for (const auto& allocation : allocations_) {
+                if (offset == mapped_) break;
+                vm::unmap(reinterpret_cast<void*>(address_ + offset), allocation.size(), context_);
+                offset += allocation.size();
+            }
+            allocations_.clear();
+            vm::free_virtual_mem(address_, reserved_, context_);
+        } catch (const sycl::exception& error) {
+            std::fprintf(stderr, "SYCL expert arena cleanup: %s\n", error.what());
+        }
+    }
+
+    uint8_t* open(sycl::queue& queue, uint64_t bytes) {
+        const auto page = vm::get_mem_granularity(queue.get_device(), context_);
+        if (page == 0) return nullptr;
+        // Arc on WDDM reports 64 KiB for virtual addresses, but physical allocations
+        // need 2 MiB alignment. The final chunk is usually shorter than 1 GiB.
+        const auto alignment = std::max<std::size_t>(page, 2ull << 20);
+        const auto segment = (1ull << 30) / alignment * alignment;
+        if (!segment) return nullptr;
+        reserved_ = (bytes + alignment - 1) / alignment * alignment;
+        allocations_.reserve((reserved_ + segment - 1) / segment);
+        address_ = vm::reserve_virtual_mem(reserved_, context_);
+        if (!address_) return nullptr;
+        while (mapped_ < reserved_) {
+            const auto size = std::min<uint64_t>(segment, reserved_ - mapped_);
+            allocations_.emplace_back(queue, size);
+            if (allocations_.back().map(address_ + mapped_, size, vm::address_access_mode::read_write) !=
+                reinterpret_cast<void*>(address_ + mapped_)) return nullptr;
+            mapped_ += size;
+        }
+        return reinterpret_cast<uint8_t*>(address_);
+    }
+
+private:
+    sycl::context context_;
+    std::vector<vm::physical_mem> allocations_;
+    uintptr_t address_ = 0;
+    std::size_t reserved_ = 0;
+    std::size_t mapped_ = 0;
+};
+#endif
+
+bool sycl_fixed_expert_cache_enabled() {
+#if defined(STRATA_SYCL_FIXED_EXPERT_ARENA)
+    const char* option = std::getenv("STRATA_SYCL_EXPERT_VMM");
+    return option && std::strcmp(option, "1") == 0 && device_unified_memory() &&
+           dpct::device_count() == 1 &&
+           dpct::get_in_order_queue().get_device().has(sycl::aspect::ext_oneapi_virtual_mem) &&
+           uma_adapter() != nullptr;
+#else
+    return false;
+#endif
+}
+
+size_t expert_cache_available_bytes() {
+#if defined(STRATA_SYCL_FIXED_EXPERT_ARENA)
+    if (sycl_fixed_expert_cache_enabled()) {
+        DXGI_QUERY_VIDEO_MEMORY_INFO info{};
+        if (SUCCEEDED(uma_adapter()->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &info)) &&
+            info.Budget > 0) {
+            const uint64_t budget_room = info.Budget > info.CurrentUsage ? info.Budget - info.CurrentUsage : 0;
+            return std::min<uint64_t>(uma_free_bytes(0), budget_room);
+        }
+    }
+#endif
+    return device_free_bytes();
+}
+
 
 // Local (card) memory this process holds, from the DRM clients' fdinfo (i915: drm-total-local0, xe: drm-total-vram0).
 // Level Zero's free-memory query reads the constant total on an Arc A750 (i915): the engine then sized its caches
@@ -64,11 +188,11 @@ static unsigned long long own_drm_local_bytes() {
 #endif
 }
 
-// #6448: is the current device an integrated GPU (one pool of memory with the system)?  dpct's integrated flag (#3729),
+// #6448 / #4712: is the current device an integrated GPU (one pool of memory with the system)?  dpct's integrated flag (#3729),
 // per device: a box can mix an integrated GPU with a discrete one, and the answer is the CURRENT device's.  STRATA_UMA=1
-// / =0 overrides it for every device.  Linux only, as the MemAvailable rule (#409) was: /proc/meminfo is what it reads.
+// / =0 overrides it for every device.
 bool device_unified_memory() {
-#if defined(__linux__) && !defined(STRATA_HIP_GFX906)   // (the gfx906 compat layer has no cudaDevAttrIntegrated; that GPU is discrete)
+#if !defined(STRATA_HIP_GFX906)   // (the gfx906 compat layer has no cudaDevAttrIntegrated; that GPU is discrete)
     static const int forced = uma_override(std::getenv("STRATA_UMA"));   // -1: from the device, 0: a card, 1: integrated
     if (forced >= 0) return forced == 1;
     static std::atomic<int> uma_cache[64];   // 0 unknown, 1 integrated (unified memory), 2 discrete
@@ -107,6 +231,13 @@ uint64_t uma_headroom_bytes() {
 bool uma_memory(uint64_t& available, uint64_t& pooled) {
     available = 0;
     pooled = 0;
+#if defined(_WIN32)
+    MEMORYSTATUSEX ms{};
+    ms.dwLength = sizeof ms;
+    if (!GlobalMemoryStatusEx(&ms)) return false;
+    available = (uint64_t) ms.ullAvailPhys;
+    return available > 0;
+#else
     std::FILE* m = std::fopen("/proc/meminfo", "r");
     if (m == nullptr) return false;
     char line[256];
@@ -115,13 +246,17 @@ bool uma_memory(uint64_t& available, uint64_t& pooled) {
         if (uma_meminfo_line(line, available, pooled)) got = true;
     std::fclose(m);
     return got;
+#endif
 }
 
-// #6448: what the model may take on an integrated GPU: the RAM the system can give (uma_memory) less the headroom kept
-// for everything else, and never more than the driver lets one context address (`total_b`, 0 = no cap).  The driver's
-// own "free" is not used: on an Arc B390 it follows MemFree, so a warm file cache counts as taken (10.7 to 22.9 GiB at
-// six starts of the same model).
+// #6448 / #4712: what the model may take on an integrated GPU: the RAM the system can give (uma_memory) less the headroom kept
+// for everything else, and never more than the driver lets one context address (`total_b`, 0 = no cap).  STRATA_SYCL_FREE_MIB
+// overrides the computed figure when explicitly set (#2114).
 size_t uma_free_bytes(size_t total_b) {
+    if (const char* free_mib = std::getenv("STRATA_SYCL_FREE_MIB"); free_mib != nullptr && free_mib[0] != '\0') {
+        const uint64_t forced = (uint64_t) std::strtoull(free_mib, nullptr, 10) << 20;
+        return (size_t) (total_b > 0 && forced > total_b ? total_b : forced);
+    }
     uint64_t avail = 0, pooled = 0;
     if (!uma_memory(avail, pooled)) return 0;
     const uint64_t head = uma_headroom_bytes();
@@ -666,7 +801,7 @@ bool ExpertCache::open(int64_t n_slots, int64_t n_layers, int64_t n_expert, int6
     */
     if (DPCT_CHECK_ERROR(
             dpct::get_current_device().get_memory_info(free_b, total_b)) == 0) {
-        free_b = device_free_bytes();   // unified memory: what the OS can give back counts (see the header)
+        free_b = expert_cache_available_bytes();
         if ((uint64_t) free_b < want) {
             char buf[320];
             std::snprintf(buf, sizeof buf,
@@ -694,6 +829,28 @@ bool ExpertCache::open(int64_t n_slots, int64_t n_layers, int64_t n_expert, int6
         }
         base_ = r->base();
         vmm_ = std::move(r);
+#if defined(STRATA_SYCL_FIXED_EXPERT_ARENA)
+    } else if (sycl_fixed_expert_cache_enabled()) {
+        auto& queue = dpct::get_in_order_queue();
+        auto arena = std::make_shared<SyclFixedExpertArena>(queue);
+        try {
+            auto* mapped = arena->open(queue, want);
+            if (!mapped) {
+                err = "ExpertCache: Level Zero did not map the fixed expert arena";
+                return false;
+            }
+            if (strata::arena_alias_guard_enabled() && strata::arena_alias_check(queue, mapped, want) != 0) {
+                err = "ExpertCache: Level Zero virtual expert cache pages alias";
+                return false;
+            }
+            base_ = mapped;
+        } catch (const sycl::exception& error) {
+            err = std::string("ExpertCache: Level Zero virtual mapping failed: ") + error.what();
+            return false;
+        }
+        strata::device_alloc_register(base_, static_cast<size_t>(want));
+        sycl_fixed_arena_ = std::move(arena);
+#endif
     } else if (DPCT_CHECK_ERROR(
                    base_ = (uint8_t *)strata::malloc_device_guarded(
                        (size_t)want, dpct::get_in_order_queue(), "expert cache arena")) != 0 ||
@@ -799,6 +956,13 @@ void ExpertCache::close() {
         vmm_.reset();   // unmaps and frees every chunk it still holds
         strata::device_alloc_unregister(base_);
         base_ = nullptr;
+#if defined(STRATA_SYCL_FIXED_EXPERT_ARENA)
+    } else if (sycl_fixed_arena_) {
+        dpct::get_current_device().queues_wait_and_throw();
+        strata::device_alloc_unregister(base_);
+        sycl_fixed_arena_.reset();
+        base_ = nullptr;
+#endif
     } else if (base_ != nullptr) {
         strata::device_alloc_unregister(base_);
         sycl::free(base_, dpct::get_in_order_queue());
@@ -864,15 +1028,53 @@ const uint8_t* ExpertCache::device_slot(int32_t slot) const {
     return base_ + (size_t) slot * (size_t) blob_;
 }
 
+#if defined(STRATA_HAVE_Q4S)
+size_t ExpertCache::slot_capacity(int32_t slot) const {
+    if (slot < 0 || slot >= slots_) return 0;
+    return (size_t) slot_room(slot);
+}
+
+bool ExpertCache::scrub_loan_boundary(int32_t first_lent_slot, std::string& err, void* stream) try {
+    if (first_lent_slot < 0 || first_lent_slot >= slots_) return true;
+    uint8_t* dst = device_slot(first_lent_slot);
+    const size_t cap = slot_capacity(first_lent_slot);
+    if (dst == nullptr || cap == 0) return true;
+    const size_t pad = std::min<size_t>(512, cap);
+    const dpct::err0 e = DPCT_CHECK_ERROR(strata::q_of(stream)->memset(dst, 0, pad));
+    if (e != 0) {
+        err = std::string("ExpertCache::scrub_loan_boundary: ") + dpct::get_error_string_dummy(e);
+        return false;
+    }
+    return true;
+}
+catch (sycl::exception const &exc) {
+    err = std::string("ExpertCache::scrub_loan_boundary: ") + exc.what();
+    return false;
+}
+
+bool ExpertCache::fill_slot(int32_t slot, const uint8_t *host_blob,
+                            void *stream, std::string &err, int64_t bytes) try {
+    const size_t cap = slot_capacity(slot);
+#else
 bool ExpertCache::fill_slot(int32_t slot, const uint8_t *host_blob,
                             void *stream, std::string &err, int64_t bytes) try {
     const size_t n = (size_t) (bytes > 0 && bytes <= blob_ ? bytes : blob_);
+#endif
     uint8_t* dst = device_slot(slot);
     if (dst == nullptr) {
         err = "ExpertCache::fill_slot: slot " + std::to_string(slot) + " is outside 0.." +
               std::to_string(slots_ - 1);
         return false;
     }
+#if defined(STRATA_HAVE_Q4S)
+    const bool q4s_rule = strata::kernels::cpu::expert_layout().sk;   // Q4S: variable-size blobs, checked against the slot; any other pack: the rule without Q4S
+    if (q4s_rule && bytes > 0 && (size_t) bytes > cap) {
+        err = "ExpertCache::fill_slot: blob (" + std::to_string(bytes) + " B) exceeds slot " +
+              std::to_string(slot) + " capacity (" + std::to_string(cap) + " B)";
+        return false;
+    }
+    const size_t n = q4s_rule ? (size_t) (bytes > 0 ? (size_t) bytes : cap) : (size_t) (bytes > 0 && bytes <= blob_ ? bytes : blob_);
+#endif
     if (host_blob == nullptr) {
         err = "ExpertCache::fill_slot: the host blob is null";
         return false;
@@ -913,12 +1115,25 @@ catch (sycl::exception const &exc) {
 
 bool ExpertCache::fill_slot_blocking(int32_t slot, const uint8_t *host_blob,
                                      std::string &err, int64_t bytes) try {
+#if defined(STRATA_HAVE_Q4S)
+    const size_t cap = slot_capacity(slot);
+#else
     const size_t n = (size_t) (bytes > 0 && bytes <= blob_ ? bytes : blob_);
+#endif
     uint8_t* dst = device_slot(slot);
     if (dst == nullptr) {
         err = "ExpertCache::fill_slot_blocking: slot outside the arena";
         return false;
     }
+#if defined(STRATA_HAVE_Q4S)
+    const bool q4s_rule = strata::kernels::cpu::expert_layout().sk;   // Q4S: variable-size blobs, checked against the slot; any other pack: the rule without Q4S
+    if (q4s_rule && bytes > 0 && (size_t) bytes > cap) {
+        err = "ExpertCache::fill_slot_blocking: blob (" + std::to_string(bytes) + " B) exceeds slot " +
+              std::to_string(slot) + " capacity (" + std::to_string(cap) + " B)";
+        return false;
+    }
+    const size_t n = q4s_rule ? (size_t) (bytes > 0 ? (size_t) bytes : cap) : (size_t) (bytes > 0 && bytes <= blob_ ? bytes : blob_);
+#endif
     if (host_blob == nullptr) {
         err = "ExpertCache::fill_slot_blocking: the host blob is null";
         return false;
@@ -970,13 +1185,26 @@ catch (sycl::exception const &exc) {
 
 bool ExpertCache::fill_slot_queued(int32_t slot, const uint8_t *host_blob,
                                    std::string &err, int64_t bytes) try {
+#if defined(STRATA_HAVE_Q4S)
+    const size_t cap = slot_capacity(slot);
+#else
     const size_t n = (size_t) (bytes > 0 && bytes <= blob_ ? bytes : blob_);
+#endif
     uint8_t* dst = device_slot(slot);
     if (dst == nullptr || host_blob == nullptr) {
         err = dst == nullptr ? "ExpertCache::fill_slot_queued: slot outside the arena"
                              : "ExpertCache::fill_slot_queued: the host blob is null";
         return false;
     }
+#if defined(STRATA_HAVE_Q4S)
+    const bool q4s_rule = strata::kernels::cpu::expert_layout().sk;   // Q4S: variable-size blobs, checked against the slot; any other pack: the rule without Q4S
+    if (q4s_rule && bytes > 0 && (size_t) bytes > cap) {
+        err = "ExpertCache::fill_slot_queued: blob (" + std::to_string(bytes) + " B) exceeds slot " +
+              std::to_string(slot) + " capacity (" + std::to_string(cap) + " B)";
+        return false;
+    }
+    const size_t n = q4s_rule ? (size_t) (bytes > 0 ? (size_t) bytes : cap) : (size_t) (bytes > 0 && bytes <= blob_ ? bytes : blob_);
+#endif
     /*
     DPCT1124: cudaMemcpyAsync is migrated to asynchronous memcpy API. While
     the origin API might be synchronous, it depends on the type of operand
@@ -1009,6 +1237,70 @@ catch (sycl::exception const &exc) {
   std::cerr << exc.what() << "Exception caught at file:" << __FILE__
             << ", line:" << __LINE__ << std::endl;
   std::exit(1);
+#if defined(STRATA_HAVE_Q4S)
+}
+
+bool ExpertCache::fill_slot_queued_parts(int32_t slot, const BlobPart* parts, int n, std::string& err) try {
+    uint8_t* dst = device_slot(slot);
+    if (dst == nullptr || parts == nullptr || n <= 0) {
+        err = dst == nullptr ? "ExpertCache::fill_slot_queued_parts: slot outside the arena"
+                             : "ExpertCache::fill_slot_queued_parts: invalid parts";
+        return false;
+    }
+    const size_t cap = slot_capacity(slot);
+    for (int i = 0; i < n; ++i) {
+        if (parts[i].p == nullptr || parts[i].at > cap || parts[i].n > cap - parts[i].at) {
+            err = "ExpertCache::fill_slot_queued_parts: part " + std::to_string(i) + " out of slot bounds";
+            return false;
+        }
+    }
+    sycl::queue& q = dpct::get_in_order_queue();
+    for (int i = 0; i < n; ++i) {
+        if (parts[i].n == 0) continue;
+        const dpct::err0 e = DPCT_CHECK_ERROR(q.memcpy(dst + parts[i].at, parts[i].p, (size_t) parts[i].n));
+        if (e != 0) {
+            err = std::string("ExpertCache::fill_slot_queued_parts: ") + dpct::get_error_string_dummy(e);
+            return false;
+        }
+    }
+    ++fills_;
+    return true;
+}
+catch (sycl::exception const &exc) {
+    err = std::string("ExpertCache::fill_slot_queued_parts: ") + exc.what();
+    return false;
+}
+
+bool ExpertCache::fill_slot_parts(int32_t slot, const BlobPart* parts, int n, void* stream, std::string& err) try {
+    uint8_t* dst = device_slot(slot);
+    if (dst == nullptr || parts == nullptr || n <= 0) {
+        err = dst == nullptr ? "ExpertCache::fill_slot_parts: slot outside the arena"
+                             : "ExpertCache::fill_slot_parts: invalid parts";
+        return false;
+    }
+    const size_t cap = slot_capacity(slot);
+    for (int i = 0; i < n; ++i) {
+        if (parts[i].p == nullptr || parts[i].at > cap || parts[i].n > cap - parts[i].at) {
+            err = "ExpertCache::fill_slot_parts: part " + std::to_string(i) + " out of slot bounds";
+            return false;
+        }
+    }
+    sycl::queue* q = strata::q_of(stream);
+    for (int i = 0; i < n; ++i) {
+        if (parts[i].n == 0) continue;
+        const dpct::err0 e = DPCT_CHECK_ERROR(q->memcpy(dst + parts[i].at, parts[i].p, (size_t) parts[i].n));
+        if (e != 0) {
+            err = std::string("ExpertCache::fill_slot_parts: ") + dpct::get_error_string_dummy(e);
+            return false;
+        }
+    }
+    ++fills_;
+    return true;
+}
+catch (sycl::exception const &exc) {
+    err = std::string("ExpertCache::fill_slot_parts: ") + exc.what();
+    return false;
+#endif
 }
 
 bool ExpertCache::sync_queued(std::string &err) try {

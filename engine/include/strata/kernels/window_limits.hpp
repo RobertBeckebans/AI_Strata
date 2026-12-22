@@ -19,11 +19,11 @@ namespace strata::kernels {
 
 /// The window every 0.2.7 kernel was built for: windows of up to this many rows keep their instantiations.
 inline constexpr int kVerifyNarrowT = 8;
-/// The most rows one window can hold in this build (8, 12 or 16; 32 / 64: the CUDA build option for long lookup windows,
-/// CMakeLists.txt).
+/// The most rows one window can hold in this build (8 or 16).
 inline constexpr int kWindowMaxT = STRATA_VERIFY_MAX_T;
+/// The most batch slots a single Strix Halo engine may hold under STRATA_HALO_Q4=1 (rotated in kWindowMaxT windows).
+inline constexpr int kBatchMaxSlots = 64;
 
-static_assert(kWindowMaxT == 8 || kWindowMaxT == 12 || kWindowMaxT == 16 || kWindowMaxT == 32 || kWindowMaxT == 64,
-              "STRATA_VERIFY_MAX_T is 8, 12, 16, 32 or 64");
+static_assert(kWindowMaxT == 8 || kWindowMaxT == 12 || kWindowMaxT == 16 || kWindowMaxT == 32 || kWindowMaxT == 64 || kWindowMaxT == 128, "STRATA_VERIFY_MAX_T is 8, 12, 16, 32, 64 or 128");
 
 }  // namespace strata::kernels

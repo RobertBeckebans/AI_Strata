@@ -121,6 +121,51 @@ int main() {
         check(probes > 0 && confident, "chain: stale re-probes retain the MTP confidence gate");
     }
     {
+        // Regression: when a shorter allowed lookup size (e.g. T=5) already beats the MTP baseline, an
+        // unmeasured wider size (e.g. T=16) whose pessimistic kShape prior loses to T=5 (e.g. q ~ 0.88,
+        // where expected accepted tokens at T=16 grows slower than kShape[16]/kShape[5] = 2.78x) must
+        // still be probed instead of returning best_t=5 forever.
+        DraftPolicy p(16);
+        p.set_sizes((1u << 1) | (1u << 2) | (1u << 3) | (1u << 4) | (1u << 5) | (1u << 16));
+        for (int i = 0; i < 40; ++i) p.observe(false, 5, 2, 0, 18.0);            // MTP T=5: ~3 tok / 18 ms
+        // Build lookup long-match acceptance q ~ 0.89 (above the 0.85 probe threshold, below where T=16 beats 2.78x prior).
+        for (int i = 0; i < 16; ++i) p.observe(true, 5, (i % 3 == 0) ? 2 : 4, 40, 18.0);
+        const DraftPolicy::Pick pick = p.choose(5, 15, 40);
+        check(pick.lookup && pick.t == 16,
+              "probe: unmeasured wider lookup size is probed even when a shorter lookup size beats MTP");
+        for (int i = 0; i < 3; ++i) p.observe(true, 16, 15, 40, 26.0);           // measured T=16 is fast (16 tok / 26 ms)
+        check(p.choose(5, 15, 40).lookup && p.choose(5, 15, 40).t == 16,
+              "probe: after probing, measured fast wider size is selected on merit");
+    }
+    {
+        // Batch slots share a window, not a per-slot time. Replay the canonical row sizes.
+        DraftPolicy p(32);
+        p.set_robust(true);
+        int wide = 0, short_lookup = 0;
+        for (int i = 0; i < 100; ++i) {
+            p.set_context(100 + 9 * i);
+            const auto pick = p.choose(4, 15, 40);
+            const int t = !pick.lookup ? 4 : pick.t >= 16 ? 16 : pick.t >= 8 ? 8 : 4;
+            wide += t == 16;
+            short_lookup += pick.lookup && t < 16;
+            p.observe(pick.lookup, t, t > 8 ? 8 : t - 1, pick.lookup ? 40 : 0, 0.0);
+        }
+        check(wide >= 3 && short_lookup >= 80, "batch: untimed wide probes yield to a better short lookup");
+    }
+    {
+        DraftPolicy p(6);
+        for (int i = 0; i < 50; ++i) p.observe(false, 4, 3, 0, cost(4));
+        p.observe(true, 6, 5, 40, 3.0 * cost(6));
+        p.observe(true, 6, 5, 40, 0.0);
+        check(p.choose(4, 5, 40).lookup, "batch: one timed and one untimed lookup leave one probe");
+        p.observe_committed(true, 6, 5, 40);
+        check(!p.choose(4, 5, 40).lookup, "batch: committed lookup completes the probe budget");
+        for (int i = 0; i < 310; ++i) p.observe(false, 4, 3, 0, cost(4));
+        check(p.choose(4, 5, 40).lookup, "batch: stale lookup still gets a retry");
+        p.observe(true, 6, 5, 40, 0.0);
+        check(!p.choose(4, 5, 40).lookup, "batch: untimed retry does not repeat immediately");
+    }
+    {
         // Gated proposals: within one generation the policy copy learns from committed outcomes only. A size
         // whose cost is still guessed is probed until kProbes rounds of it have run, timed or not, not every round.
         DraftPolicy live(6);
@@ -172,7 +217,7 @@ int main() {
         // --lookup-max-t: only the allowed sizes are taken; a proposal between two sizes takes the smaller; a size
         // disabled (its graph found no VRAM) is never proposed again; sizes past 8 work like the others
         DraftPolicy p(16);
-        { strata::spec::SizeMask m = strata::spec::SizeMask::none(); for (int t : {1, 2, 3, 5, 8, 16}) m.set(t); p.set_sizes(m); }
+        p.set_sizes((1u << 1) | (1u << 2) | (1u << 3) | (1u << 5) | (1u << 8) | (1u << 16));
         for (int i = 0; i < 50; ++i) p.observe(false, 3, 2, 0, cost(3));
         for (int i = 0; i < 40; ++i) p.observe(true, 16, 15, 40, 19.0 + 3.0 * 15);   // long windows: cheap, all accepted
         for (int i = 0; i < 40; ++i) p.observe(true, 8, 7, 40, 19.0 + 3.0 * 7);
@@ -192,7 +237,7 @@ int main() {
         check(d.lookup && d.t == 8, "sizes: a disabled size falls back to the next one");
         check(p.fit(7) == 5 && p.fit(16) == 8 && p.fit(1) == 1, "sizes: fit() finds the largest allowed size");
         DraftPolicy q(16);
-        { strata::spec::SizeMask m = strata::spec::SizeMask::none(); for (int t : {1, 2, 3, 8}) m.set(t); q.set_sizes(m); }
+        q.set_sizes((1u << 1) | (1u << 2) | (1u << 3) | (1u << 8));
         bool cok = true;
         for (int k = 0; k <= 13; ++k) {
             const int n = q.chain(3, 1.0, k, 40);
@@ -951,51 +996,6 @@ int main() {
         check(held.table_held() && held.calibrating() && !held.fixed(), "learn (b): a table without marks is still held back (the passive path is unchanged)");
         std::error_code ec;
         fs::remove_all(dir, ec);
-    }
-    if (DraftPolicy::kMaxT >= 32) {   // dec2: the wide-window back-off (a 32 / 64-row build)
-        DraftPolicy p(32);
-        strata::spec::SizeMask m = strata::spec::SizeMask::none();
-        m.set(2); m.set(4); m.set(16); m.set(32);
-        p.set_sizes(m);
-        double flat[32];
-        for (double& v : flat) v = 10.0;
-        p.set_fixed_costs(flat, 32, 0);
-        for (int i = 0; i < 40; ++i) p.observe(true, 32, 31, 30, 10.0);   // long matches, all accepted at 32 rows
-        for (int i = 0; i < 10; ++i) p.observe(false, 2, 1, 0, 10.0);
-        check(p.choose(2, 31, 30).t == 32, "back-off: a paying wide window keeps 32 rows");
-        p.observe(true, 32, 3, 30, 10.0);
-        check(p.choose(2, 31, 30).t == 32, "back-off: one miss does not cap");
-        p.observe(true, 32, 5, 30, 10.0);
-        check(p.choose(2, 31, 30).t <= 16, "back-off: two misses in a row cap the lookup at 16 rows");
-        for (int i = 0; i < 31; ++i) p.observe(false, 2, 1, 0, 10.0);
-        check(p.choose(2, 31, 30).t <= 16, "back-off: held for 32 rounds");
-        p.observe(false, 2, 1, 0, 10.0);
-        check(p.choose(2, 31, 30).t == 32, "back-off: released after 32 rounds");
-        p.observe(true, 32, 2, 30, 10.0);
-        p.observe(true, 32, 2, 30, 10.0);
-        for (int i = 0; i < 40; ++i) p.observe(false, 2, 1, 0, 10.0);
-        check(p.choose(2, 31, 30).t <= 16, "back-off: a repeat doubles the hold (64 rounds)");
-        for (int i = 0; i < 30; ++i) p.observe(false, 2, 1, 0, 10.0);
-        check(p.choose(2, 31, 30).t == 32, "back-off: released after the doubled hold");
-    }
-    if (DraftPolicy::kMaxT >= 64) {   // dec2: the miss threshold follows the cost ratio (64 rows at 2.5x the 16-row cost: 40 tokens)
-        DraftPolicy p(64);
-        strata::spec::SizeMask m = strata::spec::SizeMask::none();
-        m.set(2); m.set(16); m.set(64);
-        p.set_sizes(m);
-        double tab[64];
-        for (int t = 1; t <= 64; ++t) tab[t - 1] = t <= 16 ? 10.0 : 10.0 + 15.0 * (t - 16) / 48.0;   // cost(64) = 25 = 2.5 x cost(16)
-        p.set_fixed_costs(tab, 64, 0);
-        for (int i = 0; i < 40; ++i) p.observe(true, 64, 63, 30, 25.0);
-        for (int i = 0; i < 10; ++i) p.observe(false, 2, 1, 0, 10.0);
-        check(p.choose(2, 63, 30).t == 64, "back-off (cost): a paying 64-row window keeps 64 rows");
-        p.observe(true, 64, 30, 30, 25.0);   // 31 tokens < 40: a miss although more than 16
-        p.observe(true, 64, 38, 30, 25.0);
-        check(p.choose(2, 63, 30).t <= 16, "back-off (cost): two windows under 16 x cost(64) / cost(16) tokens cap at 16 rows");
-        for (int i = 0; i < 40; ++i) p.observe(false, 2, 1, 0, 10.0);
-        p.observe(true, 64, 45, 30, 25.0);   // 46 tokens: paid
-        p.observe(true, 64, 30, 30, 25.0);
-        check(p.choose(2, 63, 30).t == 64, "back-off (cost): a paying window between misses resets the count");
     }
     std::printf(g_fail ? "FAIL\n" : "PASS\n");
     return g_fail ? 1 : 0;

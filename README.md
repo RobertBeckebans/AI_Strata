@@ -1,6 +1,10 @@
 # Strata Portable for Windows
 
-This repository builds on [Niko1221/Strata](https://github.com/Niko1221/Strata) and the [alesha-pro Qwen4 CUDA fork](https://github.com/alesha-pro/Strata). The `portable` branch runs Qwen4-35B-A3B from one folder on Windows. The AMD HIP and NVIDIA CUDA engines share the same GSQ weights, CPU vision encoder, MTP head and offline uv launchers.
+The `portable-next` branch packages [Strata v0.2.37](https://github.com/Niko1221/Strata/releases/tag/v0.2.37) for Windows. The AMD HIP and NVIDIA CUDA engines share the same Qwen4-35B-A3B GSQ weights, CPU vision encoder, MTP head and offline uv launchers.
+
+Switching branches leaves installed binaries in place. Check `deploy/manifest.json` for the installed source commit. Build into a fresh directory to test the new engine alongside an existing installation. Run one bundle at a time on port 8081.
+
+For the upstream desktop app, download `Strata-0.2.37-windows-x64-setup.exe` from the [release page](https://github.com/Niko1221/Strata/releases/tag/v0.2.37). The portable launchers below run independently of that installer.
 
 [Portable quick start](#portable-runtime-windows) · [Models](#models) · [CUDA](#cuda-support) · [Validation](#validation) · [Upstream](#upstream-and-remotes)
 
@@ -49,6 +53,10 @@ The builder refuses to overwrite a previously used runtime folder. It reads prep
 
 Copy the entire runtime folder to use it elsewhere. For the default `deploy/` folder, run [zip_deploy.bat](zip_deploy.bat) to create a Zstandard ZIP. Stop the server before moving its folder, and extract the complete archive before starting. Use a compatible extractor such as 7-Zip-Zstandard and a filesystem supporting files larger than 4 GiB. Runtime state and Python caches are excluded from the archive.
 
+## How does it work?
+
+The launcher selects a profile and starts the bundled Python server. The server runs the HIP or CUDA engine and sends images to the CPU vision encoder. The GSQ profiles keep the n-gram table on disk and use the MTP head for speculative decoding. See [How Strata works](docs/HOW_IT_WORKS.md) for the memory and execution model.
+
 ## Models
 
 The current portable package uses **Qwen4-35B-A3B GSQ-RCO-IQ3_XXS from ISTA-DASLab**, with a separate Q8 n-gram table, a CPU vision projector and a prepared MTP head for the same model. The packaged main file is named `Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-trunk40.gguf`.
@@ -63,11 +71,11 @@ The current portable package uses **Qwen4-35B-A3B GSQ-RCO-IQ3_XXS from ISTA-DASL
 
 ## CUDA support
 
-The original CUDA implementation remains in the source tree, including the fork's `sm_86` kernels and drafting changes. CUDA inference has **not been tested on NVIDIA hardware** during this setup. A successful build and a working launcher are not GPU inference validation.
+This branch uses the upstream CUDA engine. The previous Alesha-based implementation remains on `portable`. CUDA inference has **not been tested on NVIDIA hardware** during this setup.
 
 | Build | Backend | Local validation |
 |---|---|---|
-| CUDA build in `deploy/bin/cuda/` | NVIDIA, with inherited `sm_86` specializations | See `bin/cuda/BUILD.json`; GPU inference untested |
+| CUDA build in `deploy/bin/cuda/` | NVIDIA, `sm_75/86/89/120` | See `bin/cuda/BUILD.json` for the packaged targets |
 | HIP build in `deploy/bin/` | Windows HIP, AMD `gfx1201` | Built and tested on R9700 with CPU vision and MTP |
 
 Windows CUDA packaging was checked on **2026-12-08** with CUDA **13.3.73** and MSVC **19.44**: both executables built successfully, help/device-list commands ran with only Windows directories on PATH, DLL dependencies resolved, and the engine contained machine code for all four target architectures. All 13 CUDA `.bat`/`.sh` pairs resolved to identical configurations. No NVIDIA GPU was available for an inference test. Evidence is recorded locally in `.strata-local/build-cuda.log` and `.strata-local/cuda-package-check.json`.
@@ -109,7 +117,11 @@ Model preparation and server configuration are separate from compiling the engin
 
 ## Validation
 
-The local checks were run on **2026-12-06**, using a **Radeon AI PRO R9700 32 GB, Ryzen 9 3950X, 64 GB RAM and Windows**.
+On 2026-12-22 the v0.2.37 HIP build started from a separate portable directory on Windows with a Radeon AI PRO R9700 (32 GB). The GSQ IQ3_XXS 512K profile loaded the CPU vision encoder and MTP. It returned 42 for 17 + 25, identified all four colors in a quadrant image and emitted a forced `get_weather` call with Berlin as the city. Both test sessions stopped cleanly. These short requests did not fill the context window.
+
+The Windows CUDA build of the same version compiled and linked for `sm_75`, `sm_86`, `sm_89` and `sm_120` with CUDA 13.3. NVIDIA inference remains untested.
+
+The following checks cover the earlier portable build from **2026-12-06**, using a **Radeon AI PRO R9700 32 GB, Ryzen 9 3950X, 64 GB RAM and Windows**. Repeat them when validating a new engine.
 
 | Check | Result |
 |---|---|
@@ -135,7 +147,7 @@ This checkout uses these remote names:
 | `origin` | [alesha-pro/Strata](https://github.com/alesha-pro/Strata) | Qwen4 CUDA optimization fork |
 | `rb` | [RobertBeckebans/AI_Strata](https://github.com/RobertBeckebans/AI_Strata) | Portable deployment fork |
 
-The `portable` branch started from `radeon` at `50853537d`. It includes the CUDA fork through `ead3842d1`. We review changes from `upside` individually to keep the portable launchers and the shared model layout working.
+The `portable` branch started from `radeon` at `50853537d` and includes the CUDA fork through `ead3842d1`. For `portable-next`, the engine and server come from `upside` at `7c98495a3` (v0.2.37). The launchers, profiles and shared model layout come from `portable` at `58ee271e3`.
 
 Check again before a future update:
 
@@ -147,10 +159,147 @@ git rev-list --left-right --count upside/main...HEAD
 
 The first count is upstream-only commits; the second is local-only commits. Review future upstream changes against both the CUDA fork and HIP runtime. Run the full repository checks before a merge, as required by [CONTRIBUTING.md](.github/CONTRIBUTING.md).
 
+## Upstream release reference
+
+<details>
+<summary>Model catalog from Strata v0.2.37</summary>
+
+These are the upstream choices. The portable profiles in this checkout are prepared for Qwen4 GSQ IQ3_XXS only. Other families need a matching engine and model setup.
+
+<details>
+<summary><img src="docs/media/models/mistral.svg" width="22" alt="" align="middle"> &nbsp;<b>Mistral 5 NemoChonk Nano</b></summary>
+
+| Pack | Size | Made for |
+| --- | --- | --- |
+| **Strata Ultra** | 47.22 GiB | Full quality (47 GiB VRAM + RAM) |
+| **Strata Compact** | 35.53 GiB | Smaller setups (40 GiB VRAM + RAM) |
+
+Optional sidecars: **DMTP-5 drafter** (1.00 GiB) and **Vision** (1.62 GiB).
+
+Starts on an 8 GiB graphics card with RAM or SSD overflow, and runs faster with more memory.
+
+[Strata packs on Hugging Face](https://huggingface.co/strata-engine/NemoChonk-Nano-95B-A7B-Preview-Strata) · [Engine guide](docs/NEMOCHONK.md)
+
+</details>
+
+<details>
+<summary><img src="docs/media/models/qwen.svg" width="22" alt="" align="middle"> &nbsp;<b>Qwen4-35B-A3B</b></summary>
+
+| Pack | Size | Made for |
+| --- | --- | --- |
+| **Strata Compact** | 11.49 GB | 12 GiB graphics card |
+| **Strata Balanced** | 22.64 GB | 24 GiB graphics card |
+| **Strata Ultra** | 28.08 GB | 32 GiB graphics card |
+
+**Unsloth:** UD-Q4_K_XL, UD-IQ4_XS, UD-IQ3_XXS.
+
+Every pack starts on a 6 GiB graphics card or a Mac with 16 GiB, and runs faster with more memory.
+
+[Strata packs on Hugging Face](https://huggingface.co/strata-engine/Qwen4-35B-A3B-Strata)
+
+</details>
+
+<details>
+<summary><img src="docs/media/models/qwen.svg" width="22" alt="" align="middle"> &nbsp;<b>Qwen3.8-Flash-Next</b></summary>
+
+| Provider | Choices |
+| --- | --- |
+| **ISTA-DASLab · recommended** | Q2\_0, IQ2\_XS, IQ3\_XXS, IQ3\_S. [Coder: IQ1\_M](docs/MODELS.md#coder) for coding. |
+| **Unsloth** | UD-IQ4\_XS, UD-Q4\_K\_XL, UD-Q5\_K\_XL, UD-Q6\_K\_XL, Q8\_0 |
+| **Gyro · agentionai** | [Gyro-S, Gyro-M](https://huggingface.co/agentionai/Qwen3.8-Flash-Next-Gyro-GGUF). Lower memory use but slower. |
+| **Other options** | [Swift 1.5](docs/MODELS.md#swift-15), [NVFP4](docs/NVFP4.md), [OrcaRouter](docs/ORCA.md) |
+
+[Compare sizes, memory needs and compatibility](docs/MODELS.md).
+
+</details>
+
+<details>
+<summary><img src="docs/media/models/hunyuan.svg" width="22" alt="" align="middle"> &nbsp;<b>Tencent Hy4-Flash</b></summary>
+
+| Pack | Your RAM | Graphics card |
+| --- | --- | --- |
+| **SQ-64** | 64 GiB | 8, 12 or 16 GiB |
+| **SQ-96** | 96 GiB | 8 or 12 GiB |
+| **SQ-128** | 128 GiB | 8 or 12 GiB |
+
+The number in the name is the RAM the pack is made for.
+
+[Hy4-Flash packs on Hugging Face](https://huggingface.co/strata-engine/Hy4-Flash-Strata)
+
+</details>
+
+<details>
+<summary><img src="docs/media/models/ling.svg" width="22" alt="" align="middle"> &nbsp;<b>Ling 3.2 Air</b></summary>
+
+| Pack | Size | Made for |
+| --- | --- | --- |
+| **SQ-96** | 80.88 GiB | 96 GiB+ RAM or 128 GiB unified memory |
+
+Optional sidecars: **MTP drafter** (0.92 GiB) and **Vision** (0.81 GiB).
+
+One pack runs on every supported computer, placing experts on the graphics card, in RAM, or on the SSD as needed.
+
+[Ling-3.2-Air packs on Hugging Face](https://huggingface.co/strata-engine/Ling-3.2-Air-Strata)
+
+</details>
+
+<details>
+<summary><img src="docs/media/models/qwen.svg" width="22" alt="" align="middle"> &nbsp;<b>Qwen3.6-35B-A3B · Ornith-1.5-35B-A3B</b></summary>
+
+**Unsloth:** UD-Q4_K_XL, UD-Q6_K_XL, Q8_0. These are the currently documented packs for this model.
+
+**Ornith AI (MIT):** Q4_K_M, Q5_K_M, Q6_K, Q8_0. The same architecture and engine path as Qwen3.6-35B-A3B. Catalog entry from eSPiYa's patch.
+
+[Model guide and compatibility](docs/QWEN36.md) · [Ornith sizes and setup](docs/MODELS.md#ornith-15-35b-a3b)
+
+</details>
+
+<details>
+<summary><picture><source media="(prefers-color-scheme: dark)" srcset="docs/media/models/thinking-machines-white.png"><img src="docs/media/models/thinking-machines.png" height="22" alt="Thinking Machines" align="middle"></picture> &nbsp;<b>Inkling 2 Mini</b></summary>
+
+| Provider | Choices |
+| --- | --- |
+| **Strata** | SQ-20 (19.37 GB), SQ-15 (14.35 GB), SQ-10 (10.47 GB) |
+| **GSQ-RCO** | IQ3\_S (11.43 GB) |
+| **Unsloth** | UD-Q4\_K\_XL (17.63 GB) |
+
+SQ-20 is made for a 24 GiB graphics card, SQ-15 for 16 GiB and SQ-10 for 12 GiB. A 4 GiB card is enough to start.
+
+[Strata packs on Hugging Face](https://huggingface.co/strata-engine/Inkling-2-Mini-Strata) · [GSQ-RCO GGUF file](https://huggingface.co/ISTA-DASLab/Inkling-2-Mini-GSQ-RCO-GGUF) · [Unsloth GGUF files](https://huggingface.co/unsloth/Inkling-2-Mini-GGUF)</details>
+
+</details>
+
+<details>
+<summary>Install the upstream Terminal separately</summary>
+
+The commands below install the latest upstream Terminal. Skip this step when running the portable bundle. It already includes the runtime.
+
+**Linux / Mac**
+
+```sh
+curl -fsSL --connect-timeout 15 --max-time 120 https://github.com/Niko1221/Strata/releases/latest/download/install.sh -o install.sh && sh install.sh
+```
+
+**Windows PowerShell**
+
+```powershell
+irm -TimeoutSec 120 https://github.com/Niko1221/Strata/releases/latest/download/install.ps1 | iex
+```
+
+On Windows, open a new terminal afterwards. Then:
+
+```sh
+strata launch
+```
+
+Follow the prompts to download and start a model. [Terminal guide](docs/TERMINAL_LAUNCH.md).
+
+</details>
+
 ## Credits
 
 - [Niko1221/Strata](https://github.com/Niko1221/Strata): original engine, server and tools.
-- [alesha-pro/Strata](https://github.com/alesha-pro/Strata): Qwen4 CUDA fork and optimizations retained here.
+- [alesha-pro/Strata](https://github.com/alesha-pro/Strata): Qwen4 CUDA fork used by the earlier portable builds.
 - [Qwen](https://huggingface.co/Qwen), [ISTA-DASLab](https://huggingface.co/ISTA-DASLab) and [Unsloth](https://huggingface.co/unsloth): model sources and quantized assets referenced in the download records.
 - [Astral uv](https://github.com/astral-sh/uv): Python environment management and portable launch entry point.
 

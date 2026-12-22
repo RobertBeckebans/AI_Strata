@@ -10,7 +10,7 @@
 # building for a pre-Ampere arch would produce a binary that runs and is wrong about its own performance, which is
 # the worst of both outcomes.
 cmake_minimum_required(VERSION 3.24)
-project(strata VERSION 0.1.75.2 LANGUAGES CXX)
+project(strata VERSION 0.1.89 LANGUAGES CXX)
 include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/strata_geometry.cmake)   # -DSTRATA_GEOMETRY=<name>: the model shape the kernels are compiled for (default flash_next, no flag added)
 # The build is cut by backend (cleanup 5.4): each file below only DEFINES macros (strata_<part>()), which run here, in this scope, at the place their
 # block used to be - so this file reads in the order the old single CMakeLists.txt evaluated.
@@ -23,6 +23,8 @@ include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/backends/cuda.cmake)        # NVIDIA: 
 include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/backends/hip.cmake)         # AMD: gfx906 compat, Strata's prompt kernels on HIP
 include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/strata_gpu_engine.cmake)    # the GPU engine both of them build
 include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/backends/mgpu.cmake)        # strata_mgpu: the shared multi-GPU layer (topology probe, planner, transports), P0
+include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/backends/comm.cmake)        # strata_comm: expert-parallel dispatch, one copy per card (STRATA_UNIEP_MULTICAST), tests
+include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/backends/bridge.cmake)      # strata_bridge: the hybrid cache translator (.strata-bridge), opt-in library + tests
 # EXPERIMENTAL: the Intel Arc engine, the SYCL port in sycl/ (PR #423; icpx + oneMKL, docs/INTEL_ARC.md). It is its
 # own project that takes the unported sources from src/; with this on, nothing below is configured.
 option(STRATA_ENABLE_SYCL "EXPERIMENTAL: build the Intel Arc (SYCL) engine from sycl/ - docs/INTEL_ARC.md" OFF)
@@ -61,13 +63,6 @@ if(STRATA_ISA_FLOOR AND STRATA_PORTABLE)
 endif()
 if(STRATA_PORTABLE AND MSVC)
   set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded")
-endif()
-
-# Windows gives a program's main thread a 1 MiB stack where Linux gives 8 MiB. The verify-window capture with
-# --draft dflash2 keeps more than that on the stack, and strata.exe died with 0xC00000FD (stack overflow) on the
-# first generation. 32 MiB leaves headroom over the Linux default.
-if(MSVC)
-  string(APPEND CMAKE_EXE_LINKER_FLAGS " /STACK:33554432")
 endif()
 
 # #3202: Windows hands a program its command line in the system's ANSI code page (cp1251 / cp866 on a Russian Windows, cp1252 on an
@@ -128,33 +123,39 @@ endif()
 # 8 rows runs the kernels it always ran, whichever is chosen (the wide instantiations are extra code).  "auto" = 16 for
 # the HIP engines (a HIP code object loads on first use, so the extra kernels cost nothing until a wide window forms)
 # and 8 for CUDA, which loads every kernel at start (CUDA_MODULE_LOADING=EAGER: the wide kernels would take VRAM from
-# the expert cache of every card); -DSTRATA_WINDOW_MAX_T=16 builds the wide CUDA engine.  The Qwen4 shape (STRATA_GEOMETRY=q4_lite)
-# is the exception: auto = 16 on CUDA too, for its 16-token lookup windows on code edits (rename edit 451 -> 529 tok/s on a 3090 at
-# 350 W with the sm_86 draft defaults); measured cost there ~6 MiB of VRAM and +3 MB of binary, all 10,240 expert slots kept.
-# 32 / 64: a build option for long lookup windows (code edits that quote their input), CUDA only (a HIP build refuses it
-# here).  Each row of a 17..64-row window has exactly the bits it would have in the window cut into pieces of 16 rows
-# (the window-identity gate: tests/cuda/*_wide_parity, --window-hashes with STRATA_WINDOW_HASH_ROWS=1).  The one-pass
-# kernels of 17..64 rows run on sm_86 with q4_lite; other cards and shapes take the pieces of 16.  Measured on one sm_86
-# card (a 3090), MTP or DFlash2 drafts with lookup windows up to 64 rows: strata generate, serve (one request: the ids of
-# generate) and serve --batch 4 (STRATA_BATCH_DF2=0; with the batch DFlash2 drafts it stops the same way in a 16-row build).
-# Held to fewer rows in such a build: serve --batch's windows (16, as in the 16-row build) and a layer split's (8).
-set(STRATA_WINDOW_MAX_T "auto" CACHE STRING "rows of a verify / batch window: 8, 12, 16, 32, 64 or auto (HIP 16, CUDA 8, CUDA q4_lite 16)")
-set_property(CACHE STRATA_WINDOW_MAX_T PROPERTY STRINGS auto 8 12 16 32 64)
-if(NOT STRATA_WINDOW_MAX_T MATCHES "^(auto|8|12|16|32|64)$")
-  message(FATAL_ERROR "STRATA_WINDOW_MAX_T must be auto, 8, 12, 16, 32 or 64 (got '${STRATA_WINDOW_MAX_T}')")
+# the expert cache of every card); -DSTRATA_WINDOW_MAX_T=16 builds the wide CUDA engine.
+option(STRATA_BW_Q4_BUILD "opt-in Blackwell sm_120a-real build additions for STRATA_BW_Q4=1 (default OFF)" OFF)
+set(STRATA_WINDOW_MAX_T "auto" CACHE STRING "rows of a verify / batch window: 8, 12, 16, 32, 64, 128 or auto (Blackwell 64, HIP 16, CUDA 8)")
+set_property(CACHE STRATA_WINDOW_MAX_T PROPERTY STRINGS auto 8 12 16 32 64 128)
+if(NOT STRATA_WINDOW_MAX_T STREQUAL "auto" AND NOT STRATA_WINDOW_MAX_T STREQUAL "8" AND NOT STRATA_WINDOW_MAX_T STREQUAL "12" AND NOT STRATA_WINDOW_MAX_T STREQUAL "16" AND NOT STRATA_WINDOW_MAX_T STREQUAL "32" AND NOT STRATA_WINDOW_MAX_T STREQUAL "64" AND NOT STRATA_WINDOW_MAX_T STREQUAL "128")
+  message(FATAL_ERROR "STRATA_WINDOW_MAX_T must be auto, 8, 12, 16, 32, 64 or 128 (got '${STRATA_WINDOW_MAX_T}')")
 endif()
 if(STRATA_ENABLE_HIP OR STRATA_ENABLE_CUDA)
   if(STRATA_WINDOW_MAX_T STREQUAL "auto")
-    if(STRATA_ENABLE_HIP OR (STRATA_GEOMETRY STREQUAL "q4_lite" AND NOT STRATA_GEOMETRY_FILE))
-      set(_strata_window_max_t 16)
+    if(STRATA_BW_Q4_BUILD)
+      set(_strata_window_max_t 64)
+    elseif(STRATA_ENABLE_HIP)
+      # gfx12-only builds (the rx9070 package: gfx1200;gfx1201, the R9700's): 64 rows (Tree32, C4..C64). A build that
+      # also holds other cards' code objects (an all-arch source / Windows build) keeps 16, as before.
+      set(_strata_hip_all_gfx12 FALSE)
+      if(";${CMAKE_HIP_ARCHITECTURES};" MATCHES ";gfx1201;")
+        set(_strata_hip_all_gfx12 TRUE)
+        foreach(_a IN LISTS CMAKE_HIP_ARCHITECTURES)
+          if(NOT _a MATCHES "^gfx120[01]$")
+            set(_strata_hip_all_gfx12 FALSE)
+          endif()
+        endforeach()
+      endif()
+      if(_strata_hip_all_gfx12)
+        set(_strata_window_max_t 64)
+      else()
+        set(_strata_window_max_t 16)
+      endif()
     else()
       set(_strata_window_max_t 8)
     endif()
   else()
     set(_strata_window_max_t ${STRATA_WINDOW_MAX_T})
-  endif()
-  if(STRATA_ENABLE_HIP AND _strata_window_max_t GREATER 16)
-    message(FATAL_ERROR "STRATA_WINDOW_MAX_T=${_strata_window_max_t}: windows past 16 rows are built for CUDA only; use 16 or auto for HIP")
   endif()
   add_compile_definitions(STRATA_VERIFY_MAX_T=${_strata_window_max_t})
   message(STATUS "Strata: verify / batch windows hold up to ${_strata_window_max_t} rows")
@@ -166,6 +167,8 @@ option(STRATA_Q6K_EXPERTS "Build the Q6_K gate/up grouped expert kernels (UD-Q6_
 if(STRATA_Q6K_EXPERTS)
   add_compile_definitions(STRATA_Q6K_EXPERTS=1)
 endif()
+# Opt-in target-specific optimizations (default OFF: upstream default builds stay bit-identical).
+option(STRATA_CPU_OPT_ZNVER3 "Opt-in AMD Zen 3 (Ryzen 5000) tuning for AVX2 CPU kernels (znver3 scheduling, BMI2, FMA)" OFF)
 if(STRATA_ENABLE_CUDA AND STRATA_ENABLE_HIP AND NOT STRATA_HIP_GFX906)
   message(FATAL_ERROR "STRATA_ENABLE_CUDA and STRATA_ENABLE_HIP are separate backends; enable only one")
 endif()
@@ -211,6 +214,10 @@ if(STRATA_BUILD_CONVERSATION_TESTS)
   add_executable(conversation_cache_test src/core/conversation_cache_test.cpp)
   target_include_directories(conversation_cache_test PRIVATE include)
   add_test(NAME conversation_cache_test COMMAND conversation_cache_test)
+  # ConversationCache::put publishes as one transaction: every allocation of a put failed in turn (header-only, CPU)
+  add_executable(conversation_cache_publication_test src/core/conversation_cache_publication_test.cpp)
+  target_include_directories(conversation_cache_publication_test PRIVATE include)
+  add_test(NAME conversation_cache_publication_test COMMAND conversation_cache_publication_test)
   # STRATA_PARK_SEGPOOL_MIB: the arena behind the conversation buffers' segments (header-only; a fake OS counts the calls)
   find_package(Threads REQUIRED)
   add_executable(conversation_segment_pool_test src/core/conversation_segment_pool_test.cpp)
@@ -251,6 +258,10 @@ if(STRATA_BUILD_CONVERSATION_TESTS)
   add_executable(session_save_reclaim_test src/core/session_save_reclaim_test.cpp src/core/conversation_file.cpp)
   target_include_directories(session_save_reclaim_test PRIVATE include)
   add_test(NAME session_save_reclaim_test COMMAND session_save_reclaim_test)
+  add_executable(e12_decode_test src/core/e12_decode_test.cpp)
+  target_include_directories(e12_decode_test PRIVATE include)
+  target_compile_features(e12_decode_test PRIVATE cxx_std_17)
+  add_test(NAME e12_decode_test COMMAND e12_decode_test)
   if(STRATA_WITH_LOOP_BUILD)
     add_executable(loop_adapter_test src/kernels/loop_adapter_test.cpp src/core/conversation_file.cpp)
     target_include_directories(loop_adapter_test PRIVATE include)
@@ -309,9 +320,21 @@ target_link_libraries(strata-dequant PRIVATE strata_artifact)
 # this file is now nothing but the CLI entry point, and its inherited guard spells that as a "selftest"
 target_compile_definitions(strata-dequant PRIVATE STRATA_DEQUANT_SELFTEST)
 if(STRATA_BUILD_TESTS)
+  add_executable(qsa_topk_policy_test tests/core/qsa_topk_policy_test.cpp)
+  target_include_directories(qsa_topk_policy_test PRIVATE include)
+  add_test(NAME qsa_topk_policy_test COMMAND qsa_topk_policy_test)
   add_executable(batch_telemetry_test src/core/batch_telemetry_test.cpp)
   target_include_directories(batch_telemetry_test PRIVATE include)
   add_test(NAME batch_telemetry_test COMMAND batch_telemetry_test)
+  # STRATA_BATCH_DIRECT_SLOT=1: opt-in direct-slot batch admission contract and lifecycle invariants (no GPU)
+  add_executable(batch_direct_slot_test tests/core/batch_direct_slot_test.cpp)
+  target_include_directories(batch_direct_slot_test PRIVATE include)
+  add_test(NAME batch_direct_slot_test COMMAND batch_direct_slot_test)
+
+  add_executable(reference_placement_test tests/core/reference_placement_test.cpp)
+  target_include_directories(reference_placement_test PRIVATE include)
+  target_compile_features(reference_placement_test PRIVATE cxx_std_17)
+  add_test(NAME reference_placement_test COMMAND reference_placement_test)
   # #5697: an evicted parked conversation gives its RAM back to the system (glibc's heap; RSS before and after)
   add_executable(conversation_heap_test src/core/conversation_heap_test.cpp)
   target_include_directories(conversation_heap_test PRIVATE include)
@@ -341,6 +364,14 @@ if(STRATA_BUILD_TESTS)
   add_executable(kv_grow_rules_test tests/core/kv_grow_rules_test.cpp)
   target_include_directories(kv_grow_rules_test PRIVATE include)
   add_test(NAME kv_grow_rules_test COMMAND kv_grow_rules_test)
+  # STRATA_KV_EXPERT_BALANCE=1: joint single-GPU --batch KV-vs-expert residency optimizer + stream_opt 4096-cliff floor (header-only, no GPU)
+  add_executable(kve3_auto_test tests/core/kve3_auto_test.cpp)
+  target_include_directories(kve3_auto_test PRIVATE include)
+  add_test(NAME kve3_auto_test COMMAND kve3_auto_test)
+  # Universal auto VRAM->RAM KV spill & multi-slot (C8/C16/C32) hot-MoE-expert protection (header-only, no GPU)
+  add_executable(kv_auto_spill_test tests/core/kv_auto_spill_test.cpp)
+  target_include_directories(kv_auto_spill_test PRIVATE include)
+  add_test(NAME kv_auto_spill_test COMMAND kv_auto_spill_test)
   # #6681: KV dtype guard truth table for HIP/Metal/SYCL pools (no GPU)
   add_executable(kv_dtype_guard_test tests/core/kv_dtype_guard_test.cpp)
   target_include_directories(kv_dtype_guard_test PRIVATE src/inkling2)
@@ -365,6 +396,10 @@ if(STRATA_BUILD_TESTS)
   add_executable(arch_probe_test tests/core/arch_probe_test.cpp)
   target_include_directories(arch_probe_test PRIVATE include)
   add_test(NAME arch_probe_test COMMAND arch_probe_test)
+  # Batch KV streaming telemetry aggregation (reset-safe, deduplicating, null-safe; header-only, no GPU)
+  add_executable(kv_stream_telemetry_test tests/core/kv_stream_telemetry_test.cpp)
+  target_include_directories(kv_stream_telemetry_test PRIVATE include)
+  add_test(NAME kv_stream_telemetry_test COMMAND kv_stream_telemetry_test)
   add_executable(ink_caps_test tests/core/ink_caps_test.cpp)
   target_include_directories(ink_caps_test PRIVATE include)
   add_test(NAME ink_caps_test COMMAND ink_caps_test)
@@ -452,14 +487,36 @@ if(STRATA_BUILD_TESTS)
   add_executable(gguf_split_test tests/core/gguf_split_test.cpp)
   target_link_libraries(gguf_split_test PRIVATE strata_artifact)
   add_test(NAME gguf_split_test COMMAND gguf_split_test)
+  # a Qwen4 GGUF run as downloaded: the parts of its merged tensors, and the maps that stand for dense.bin (synthetic)
+  add_executable(pack_map_test tests/core/pack_map_test.cpp)
+  target_link_libraries(pack_map_test PRIVATE strata_artifact)
+  add_test(NAME pack_map_test COMMAND pack_map_test)
   # the model families (qwen4exp, qwen35moe): the guards, the geometry from metadata, the layout tables (synthetic)
   add_executable(model_family_test tests/core/model_family_test.cpp)
   target_link_libraries(model_family_test PRIVATE strata_artifact)
   add_test(NAME model_family_test COMMAND model_family_test)
+  # the budgets a checkpoint chain lives under (the count budget, the byte budget): header-only rules, no GPU
+  add_executable(checkpoint_budget_test tests/program/checkpoint_budget_test.cpp)
+  target_include_directories(checkpoint_budget_test PRIVATE include)
+  add_test(NAME checkpoint_budget_test COMMAND checkpoint_budget_test)
+
   # how --batch cuts a prompt read into pieces (a layer split with no slot decoding must still reach a BYIELD)
   add_executable(batch_read_test tests/program/batch_read_test.cpp)
   target_include_directories(batch_read_test PRIVATE include)
   add_test(NAME batch_read_test COMMAND batch_read_test)
+  # token-budgeted sub-chunk prefill yield beside decoding writers (STRATA_PREFILL_YIELD_TOKENS)
+  add_executable(prefill_yield_test tests/program/prefill_yield_test.cpp)
+  target_compile_features(prefill_yield_test PRIVATE cxx_std_17)
+  add_test(NAME prefill_yield_test COMMAND prefill_yield_test)
+  # KKT shared-memory layout arithmetic for sm_75 (host-only, no CUDA device).
+  add_executable(gdn_chunk_layout_test tests/program/gdn_chunk_layout_test.cpp)
+  target_include_directories(gdn_chunk_layout_test PRIVATE include)
+  add_test(NAME gdn_chunk_layout_test COMMAND gdn_chunk_layout_test)
+  # STRATA_Q8_TC_EXACT_V2=1|2|3: opt-in 0-ULP Q8_0 INT8 TC v2 single & multi-matrix MMVQ (ncols=5..16, no GPU)
+  add_executable(q8_tc_exact_v2_test tests/core/q8_tc_exact_v2_test.cpp)
+  target_include_directories(q8_tc_exact_v2_test PRIVATE include)
+  target_compile_features(q8_tc_exact_v2_test PRIVATE cxx_std_17)
+  add_test(NAME q8_tc_exact_v2_test COMMAND q8_tc_exact_v2_test)
   # the model's geometry from its metadata, and the check against the kernels' compiled shape (synthetic)
   add_executable(gguf_geometry_test tests/core/gguf_geometry_test.cpp)
   target_link_libraries(gguf_geometry_test PRIVATE strata_artifact)
@@ -509,6 +566,11 @@ if(STRATA_BUILD_TESTS)
   target_include_directories(split_walk_test PRIVATE include)
   add_test(NAME split_walk_test COMMAND split_walk_test)
 
+  # Opt-in 0-ULP zero-extra-VRAM batched multi-slot suffix prefill (STRATA_SUFFIX_BATCH_PREFILL=1): header-only, no GPU.
+  add_executable(suffix_batch_test tests/prefill/suffix_batch_test.cpp)
+  target_include_directories(suffix_batch_test PRIVATE include)
+  add_test(NAME suffix_batch_test COMMAND suffix_batch_test)
+
   # the prompt planner's host-memory model (#2824): header-only, no GPU
   add_executable(prefill_plan_test tests/program/prefill_plan_test.cpp)
   target_include_directories(prefill_plan_test PRIVATE include)
@@ -521,6 +583,14 @@ if(STRATA_BUILD_TESTS)
   add_executable(mtp_head_rule_test tests/core/mtp_head_rule_test.cpp)
   target_include_directories(mtp_head_rule_test PRIVATE include)
   add_test(NAME mtp_head_rule_test COMMAND mtp_head_rule_test)
+  # STRATA_BATCH_MTP_INDIRECT=0|1|2: indirect pool/R-gather contract, 0-ULP KV/attn/gather parity, graph-key cardinality (no GPU)
+  add_executable(mtp_indirect_test tests/core/mtp_indirect_test.cpp)
+  target_include_directories(mtp_indirect_test PRIVATE include)
+  add_test(NAME mtp_indirect_test COMMAND mtp_indirect_test)
+  # MTP sidecar geometry diagnostics (header-only, no GPU)
+  add_executable(mtp_geometry_error_test tests/core/mtp_geometry_error_test.cpp)
+  target_include_directories(mtp_geometry_error_test PRIVATE include)
+  add_test(NAME mtp_geometry_error_test COMMAND mtp_geometry_error_test)
   # #5822: the batch indexer append names the predicate that failed, with its values (header-only, no GPU)
   add_executable(qsa_batch_check_test tests/prefill/qsa_batch_check_test.cpp)
   target_include_directories(qsa_batch_check_test PRIVATE include)
@@ -529,11 +599,33 @@ if(STRATA_BUILD_TESTS)
   add_executable(qsa_query_rows_test tests/prefill/qsa_query_rows_test.cpp)
   target_include_directories(qsa_query_rows_test PRIVATE include)
   add_test(NAME qsa_query_rows_test COMMAND qsa_query_rows_test)
+  add_executable(linear_draft_plan_test tests/linear_draft_plan_test.cpp)
+  target_include_directories(linear_draft_plan_test PRIVATE include)
+  target_compile_features(linear_draft_plan_test PRIVATE cxx_std_17)
+  add_test(NAME linear_draft_plan_test COMMAND linear_draft_plan_test)
+  add_executable(execution_plan_test tests/execution_plan_test.cpp)
+  target_include_directories(execution_plan_test PRIVATE include)
+  target_compile_features(execution_plan_test PRIVATE cxx_std_17)
+  add_test(NAME execution_plan_test COMMAND execution_plan_test)
+  # Opt-in STRATA_PLE_BATCH_CAP: layout-invariant Layer-1 PLE & draft_kv sub-batch cap (header-only, no GPU).
+  add_executable(ple_batch_cap_test tests/prefill/ple_batch_cap_test.cpp)
+  target_include_directories(ple_batch_cap_test PRIVATE include)
+  target_compile_features(ple_batch_cap_test PRIVATE cxx_std_17)
+  add_test(NAME ple_batch_cap_test COMMAND ple_batch_cap_test)
+  # Qwen4-35B-A3B Phase 1 (PRs 1.1-1.5) standalone logic verification suite (no GPU).
+  add_executable(test_q4_phase1_logic tests/qwen4/test_q4_phase1_logic.cpp)
+  target_include_directories(test_q4_phase1_logic PRIVATE include)
+  add_test(NAME test_q4_phase1_logic COMMAND test_q4_phase1_logic)
 
   # #5715: strata-q36's one-session context check (the reporter's 12 GB card from its log): header-only, no GPU
   add_executable(q36_context_fit_test tests/program/q36_context_fit_test.cpp)
   target_include_directories(q36_context_fit_test PRIVATE include)
   add_test(NAME q36_context_fit_test COMMAND q36_context_fit_test)
+  # Opt-in STRATA_WIDE_LFUSE_16: T=9..16 lfuse_on + 2x8 aux router GEMV + combine kind 2/3 contract (header-only, no GPU).
+  add_executable(wide_lfuse_16_test tests/core/wide_lfuse_16_test.cpp)
+  target_include_directories(wide_lfuse_16_test PRIVATE include)
+  target_compile_features(wide_lfuse_16_test PRIVATE cxx_std_17)
+  add_test(NAME wide_lfuse_16_test COMMAND wide_lfuse_16_test)
   # #5012: the qwen35moe engine's INFO line for the Monitor's expert cache (strata/qwen35/expert_info.hpp; no GPU)
   add_executable(q36_expert_info_test tests/program/q36_expert_info_test.cpp)
   target_include_directories(q36_expert_info_test PRIVATE include)
@@ -547,6 +639,11 @@ if(STRATA_BUILD_TESTS)
   add_executable(share_rules_test tests/prefill/share_rules_test.cpp)
   target_include_directories(share_rules_test PRIVATE include)
   add_test(NAME share_rules_test COMMAND share_rules_test)
+
+  # opt-in STRATA_AR_ROUTER_EXACT=0|1|2 dispatch/parser/FP32-ULP parity rules: header-only, no GPU
+  add_executable(ar_router_exact_test tests/core/ar_router_exact_test.cpp)
+  target_include_directories(ar_router_exact_test PRIVATE include)
+  add_test(NAME ar_router_exact_test COMMAND ar_router_exact_test)
 
   # Track 6A: low-VRAM (<= 13 GiB) consumer GPU rules (auto reserve, tiny-cache anti-thrash, Zipf pinning, auto L3_PF)
   add_executable(low_vram_rules_test src/core/low_vram_rules_test.cpp)
@@ -563,10 +660,25 @@ if(STRATA_BUILD_TESTS)
   target_include_directories(dot_x4_policy_test PRIVATE include)
   add_test(NAME dot_x4_policy_test COMMAND dot_x4_policy_test)
 
+  # STRATA_MMVQ_WIDE_EXACT=1: opt-in single-pass 0-ULP wide MMVQ (ncols=9..16, ROWS=1) contract, tsum<16>, Q8_0/Q6_K emulation (no GPU)
+  add_executable(mmvq_wide_exact_test tests/core/mmvq_wide_exact_test.cpp)
+  target_include_directories(mmvq_wide_exact_test PRIVATE include)
+  add_test(NAME mmvq_wide_exact_test COMMAND mmvq_wide_exact_test)
+
+  # HIP VMM default guard on Linux gfx103x (ROCm #7884, STRATA_HIP_VMM=1 opts in): header-only rule, no GPU
+  add_executable(vmm_policy_test src/core/vmm_policy_test.cpp)
+  target_include_directories(vmm_policy_test PRIVATE include)
+  add_test(NAME vmm_policy_test COMMAND vmm_policy_test)
+
   # the serve watchdog's limits (STRATA_WATCHDOG_S / _IO_S) parse without undefined behaviour (#6861: negative seconds in the log)
   add_executable(watchdog_limits_test src/core/watchdog_limits_test.cpp)
   target_include_directories(watchdog_limits_test PRIVATE include)
   add_test(NAME watchdog_limits_test COMMAND watchdog_limits_test)
+
+  # Opt-in STRATA_SH_Q8_REUSE=1 + STRATA_TILECERT_QSA=1 (TC-1/TC-2/TC-3 sm_120 bank-conflict & 0-ULP contract, no GPU)
+  add_executable(tilecert_shq8_test tests/core/tilecert_shq8_test.cpp)
+  target_include_directories(tilecert_shq8_test PRIVATE include)
+  add_test(NAME tilecert_shq8_test COMMAND tilecert_shq8_test)
 
   # #4870 mid-coverage adaptive defaults (every 2 / 192 swaps / decay 0.92) are opt-in (STRATA_ADAPT_MID=1): header-only rule, no GPU
   add_executable(adapt_coverage_rules_test src/core/adapt_coverage_rules_test.cpp)
@@ -578,6 +690,11 @@ if(STRATA_BUILD_TESTS)
   target_include_directories(loan_rules_test PRIVATE include)
   add_test(NAME loan_rules_test COMMAND loan_rules_test)
 
+  # STRATA_Q6K_TC_EXACT=1|2: opt-in 0-ULP coalesced cp.async.cg + exact-4 mma.m16n8k16 Q6_K wide MMVQ (ncols=9..16, no GPU)
+  add_executable(q6k_tc_exact_test tests/core/q6k_tc_exact_test.cpp)
+  target_include_directories(q6k_tc_exact_test PRIVATE include)
+  add_test(NAME q6k_tc_exact_test COMMAND q6k_tc_exact_test)
+
   # how a long prompt segment is cut into chunks: equal chunks, ceil(tokens / chunk) of them, on one GPU in a build without MMQ (header-only rule, no GPU)
   add_executable(equal_cut_rule_test tests/prefill/equal_cut_rule_test.cpp)
   target_include_directories(equal_cut_rule_test PRIVATE include)
@@ -587,6 +704,11 @@ if(STRATA_BUILD_TESTS)
   add_executable(fit_out_rule_test tests/prefill/fit_out_rule_test.cpp)
   target_include_directories(fit_out_rule_test PRIVATE include)
   add_test(NAME fit_out_rule_test COMMAND fit_out_rule_test)
+
+  # STRATA_Q8_TC_EXACT=1|2: opt-in 0-ULP coalesced cp.async.cg + exact-8 mma.m16n8k16 Q8_0 wide MMVQ (ncols=9..16, no GPU)
+  add_executable(q8_tc_exact_test tests/core/q8_tc_exact_test.cpp)
+  target_include_directories(q8_tc_exact_test PRIVATE include)
+  add_test(NAME q8_tc_exact_test COMMAND q8_tc_exact_test)
 
   # which work item (128 or 64 routed rows) the CUDA fused prompt kernels take, per card class (pick_ww): the pure rule, pinned at the two sides of every threshold for the
   # measured classes and compared with the previous rule for every class that must not change (header-only, no GPU)
@@ -605,10 +727,11 @@ if(STRATA_BUILD_TESTS)
   add_executable(i8_expert_rule_test tests/prefill/i8_expert_rule_test.cpp)
   target_include_directories(i8_expert_rule_test PRIVATE include)
   add_test(NAME i8_expert_rule_test COMMAND i8_expert_rule_test)
-  # tile-6 gate selection as a host-only table (cc / formats / shape / build / env -> stock or tile 6); no GPU, no model
-  add_executable(i8t_gate_table_test tests/prefill/i8t_gate_table_test.cpp)
-  target_include_directories(i8t_gate_table_test PRIVATE include)
-  add_test(NAME i8t_gate_table_test COMMAND i8t_gate_table_test)
+  # SWARM-MTP (STRATA_MTP_DIRECT_ADMIT / STRATA_MTP_PREFIX_CASCADE): direct D2D/CoW admission, shared 1-layer KV sizing,
+  # cascade planner + CoW lifecycle, and bit-exact FP32 cascade-vs-stock oracle (header-only, no GPU)
+  add_executable(swarm_mtp_test tests/core/swarm_mtp_test.cpp)
+  target_include_directories(swarm_mtp_test PRIVATE include)
+  add_test(NAME swarm_mtp_test COMMAND swarm_mtp_test)
   # which kernels carry one Qwen3.6 layer's prompt experts (strata-q36): fused > int8 (switch set to 1) > MMQ > int8 > grouped, in a build with and without MMQ (header-only, no GPU)
   add_executable(q36_prompt_route_test tests/prefill/q36_prompt_route_test.cpp)
   target_include_directories(q36_prompt_route_test PRIVATE include)
@@ -669,6 +792,11 @@ if(STRATA_BUILD_TESTS)
   target_include_directories(switch_point_rule_test PRIVATE include)
   add_test(NAME switch_point_rule_test COMMAND switch_point_rule_test)
 
+  # STRATA_PREFILL_DENSE_DP4A (on by default for GTX 16xx non-TC sm_75, opt-in =1 on sm_61+, =0 off): header-only rule
+  add_executable(dense_dp4a_rule_test tests/prefill/dense_dp4a_rule_test.cpp)
+  target_include_directories(dense_dp4a_rule_test PRIVATE include)
+  add_test(NAME dense_dp4a_rule_test COMMAND dense_dp4a_rule_test)
+
   # whether the CUDA fused prompt kernels take the Gyro trellis experts by default (STRATA_PF_FUSED_TQ unset: the sm_86 cards with 80+ SMs; =1 any card; =0 off): the pure
   # rule, pinned for every card class (header-only, no GPU)
   add_executable(fused_tq_default_test tests/prefill/fused_tq_default_test.cpp)
@@ -686,6 +814,52 @@ if(STRATA_BUILD_TESTS)
   target_include_directories(mmq_resident_sort_test PRIVATE include)
   add_test(NAME mmq_resident_sort_test COMMAND mmq_resident_sort_test)
 
+  # B=16 / T=32 decoupled batch-vs-window planner, canonical epoch partitioner, and 0-ULP Q8_0 w32 TC simulator (no GPU)
+  add_executable(b16_t32_planner_test tests/core/b16_t32_planner_test.cpp)
+  target_include_directories(b16_t32_planner_test PRIVATE include)
+  add_test(NAME b16_t32_planner_test COMMAND b16_t32_planner_test)
+
+  add_executable(per_device_cache_test tests/prefill/per_device_cache_test.cpp)
+  target_link_libraries(per_device_cache_test PRIVATE Threads::Threads)
+  add_test(NAME per_device_cache_test COMMAND per_device_cache_test)
+  add_executable(nvfp4_device_dispatch_test tests/prefill/nvfp4_device_dispatch_test.cpp)
+  target_include_directories(nvfp4_device_dispatch_test PRIVATE include)
+  add_test(NAME nvfp4_device_dispatch_test COMMAND nvfp4_device_dispatch_test)
+  # REVIEW-NV: the #8211 card rule (strata/core/nv8211.hpp): opt-in on every card, the 12.0 SKU table, the switches
+  add_executable(nv8211_rule_test tests/core/nv8211_rule_test.cpp)
+  target_include_directories(nv8211_rule_test PRIVATE include)
+  add_test(NAME nv8211_rule_test COMMAND nv8211_rule_test)
+
+  # STRATA_KQP_CUDA switch resolver and per-device capability gate (strata/core/kqp_cuda.hpp, header-only, no GPU)
+  add_executable(kqp_cuda_rule_test tests/core/kqp_cuda_rule_test.cpp)
+  target_include_directories(kqp_cuda_rule_test PRIVATE include)
+  add_test(NAME kqp_cuda_rule_test COMMAND kqp_cuda_rule_test)
+
+  # STRATA_KQP_METAL / STRATA_KQP_SPILL helpers (strata/core/kqp_switches.hpp, header-only, no GPU)
+  add_executable(kqp_switches_test tests/kqp_switches_test.cpp)
+  target_include_directories(kqp_switches_test PRIVATE include)
+  add_test(NAME kqp_switches_test COMMAND kqp_switches_test)
+
+  # --batch with per-chat drafters on a short card: the drafters give way, never the slots (strata/core/slot_drafter_fit.hpp, header-only, no GPU)
+  add_executable(slot_drafter_fit_test tests/core/slot_drafter_fit_test.cpp)
+  target_include_directories(slot_drafter_fit_test PRIVATE include)
+  add_test(NAME slot_drafter_fit_test COMMAND slot_drafter_fit_test)
+
+  # STRATA_REPEATABLE: every miss on the CPU, the adaptive swaps kept, given values win (strata/core/repeatable_mode.hpp, header-only, no GPU)
+  add_executable(repeatable_mode_test tests/core/repeatable_mode_test.cpp)
+  target_include_directories(repeatable_mode_test PRIVATE include)
+  add_test(NAME repeatable_mode_test COMMAND repeatable_mode_test)
+
+  # The SYCL engine's B70 burst co-read admission: off unless STRATA_KQP_B70_BURST_ADMIT is set (strata/core/kqp_b70_burst.hpp, header-only, no GPU)
+  add_executable(kqp_b70_burst_test tests/core/kqp_b70_burst_test.cpp)
+  target_include_directories(kqp_b70_burst_test PRIVATE include)
+  add_test(NAME kqp_b70_burst_test COMMAND kqp_b70_burst_test)
+
+  # Value-checked env-flag helpers (strata/core/env_flag.hpp): explicit "=0" must parse as OFF (header-only, no GPU)
+  add_executable(env_flag_test tests/core/env_flag_test.cpp)
+  target_include_directories(env_flag_test PRIVATE include)
+  add_test(NAME env_flag_test COMMAND env_flag_test)
+
   # STRATA_SELECT_TWO_PASS: the bound between the single-pass and 3xTF32 QSA block scores and the cut-off rule that
   # keeps the selection (header-only, no GPU)
   add_executable(qsa_two_pass_test tests/prefill/qsa_two_pass_test.cpp)
@@ -696,6 +870,11 @@ if(STRATA_BUILD_TESTS)
   target_include_directories(qsa_two_pass_status_test PRIVATE include)
   add_test(NAME qsa_two_pass_status_test COMMAND qsa_two_pass_status_test
            "${CMAKE_CURRENT_BINARY_DIR}/qsa_two_pass_status_test.log")
+  # STRATA_SELECT_F16_EXACT: FP16-vs-3xTF32 scalar lemma, MMA bound, [tlo_k, thi_k] band rule, fail-closed guards (no GPU)
+  add_executable(qsa_f16_exact_test tests/prefill/qsa_f16_exact_test.cpp)
+  target_include_directories(qsa_f16_exact_test PRIVATE include)
+  add_test(NAME qsa_f16_exact_test COMMAND qsa_f16_exact_test
+           "${CMAKE_CURRENT_BINARY_DIR}/qsa_f16_exact_test.log")
            
   # STRATA_PREFILL_ROUTED_STREAM: the prompt stream's issuer walk and route gate, on a simulated link and consumer
   # (header-only, no GPU)
@@ -704,10 +883,25 @@ if(STRATA_BUILD_TESTS)
   target_link_libraries(routed_stream_test PRIVATE Threads::Threads)
   add_test(NAME routed_stream_test COMMAND routed_stream_test)
 
+  # Wave 3C: pp-pool staging-slot write tracking & selective restore invariant (header-only, no GPU)
+  add_executable(pp_pool_tracker_test src/prefill/pp_pool_tracker_test.cpp)
+  target_include_directories(pp_pool_tracker_test PRIVATE include)
+  add_test(NAME pp_pool_tracker_test COMMAND pp_pool_tracker_test)
+
+  # Wave 3C: zero-stall async background hot-expert promotion policy, hysteresis & cooldown (header-only, no GPU)
+  add_executable(async_promo_test src/core/async_promo_test.cpp)
+  target_include_directories(async_promo_test PRIVATE include)
+  add_test(NAME async_promo_test COMMAND async_promo_test)
+
   # PR #4006: STRATA_PREFILL_TIMING does not record a mark in the phase already running (header-only, no GPU)
   add_executable(timer_marks_test tests/prefill/timer_marks_test.cpp)
   target_include_directories(timer_marks_test PRIVATE include)
   add_test(NAME timer_marks_test COMMAND timer_marks_test)
+
+  # STRATA_T32_DENSE_EXACT: 512-thread 2-CTA/SM 0-ULP Q6_K and Q8_0 T=17..32 TC contract & PTX simulator (no GPU)
+  add_executable(t32_dense_exact_test tests/core/t32_dense_exact_test.cpp)
+  target_include_directories(t32_dense_exact_test PRIVATE include)
+  add_test(NAME t32_dense_exact_test COMMAND t32_dense_exact_test)
 
   # PR #5108: the MMQ row table's over-read margin follows the backend tile bound; every fixup read stays inside (header-only, no GPU)
   add_executable(mmq_ids_margin_test tests/prefill/mmq_ids_margin_test.cpp)
@@ -724,6 +918,11 @@ if(STRATA_BUILD_TESTS)
   target_include_directories(gp100_prompt_default_test PRIVATE include)
   add_test(NAME gp100_prompt_default_test COMMAND gp100_prompt_default_test)
 
+  # STRATA_MTP_SLIM=1: 0-ULP MTP drafter VRAM slimming contract (ring plan, dead idx_pooled removal, shared scratch/logits; header-only, no GPU)
+  add_executable(mtp_slim_test tests/core/mtp_slim_test.cpp)
+  target_include_directories(mtp_slim_test PRIVATE include)
+  add_test(NAME mtp_slim_test COMMAND mtp_slim_test)
+
   # PR #4844: the adaptive tier's copy-in range across serial, pipelined and drained rounds (header-only, no GPU)
   add_executable(adaptive_range_test tests/program/adaptive_range_test.cpp)
   target_include_directories(adaptive_range_test PRIVATE include)
@@ -734,6 +933,29 @@ if(STRATA_BUILD_TESTS)
   target_include_directories(run_manifest_test PRIVATE include)
   add_test(NAME run_manifest_test COMMAND run_manifest_test)
 
+  # STRATA_KV_HOST_LAZY / STRATA_KV_HOST_SHRINK: lazy KV host pinning, shrink remap, and split host ranges (header-only, no GPU)
+  if(UNIX)
+    add_executable(kv_lazy_test tests/core/kv_lazy_test.cpp)
+    target_include_directories(kv_lazy_test PRIVATE include)
+    target_link_libraries(kv_lazy_test PRIVATE Threads::Threads)
+    add_test(NAME kv_lazy_test COMMAND kv_lazy_test)
+  endif()
+
+  # STRATA_ROPE_TABLE_SKIP=1: opt-in QSA RoPE table omission decision matrix (header-only, no GPU)
+  add_executable(rope_table_skip_test tests/core/rope_table_skip_test.cpp)
+  target_include_directories(rope_table_skip_test PRIVATE include)
+  add_test(NAME rope_table_skip_test COMMAND rope_table_skip_test)
+
+  # STRATA_PF_ALIAS=1: 0-ULP Prefill & Verifier VRAM aliasing contract (GDN/QSA/PLE/GEMM/AUTO_NOBORROW/Verifier union & reserved staging; header-only, no GPU)
+  add_executable(pf_alias_test tests/core/pf_alias_test.cpp)
+  target_include_directories(pf_alias_test PRIVATE include)
+  add_test(NAME pf_alias_test COMMAND pf_alias_test)
+
+  # STRATA_CKPT_COW=1: 0-ULP zero-copy immutable shared ConversationCheckpoint payloads (header-only, no GPU)
+  add_executable(ckpt_cow_test tests/core/ckpt_cow_test.cpp)
+  target_include_directories(ckpt_cow_test PRIVATE include)
+  add_test(NAME ckpt_cow_test COMMAND ckpt_cow_test)
+
   # the Windows HIP auto prefill chunk cap (#1630) and the commit-limit verdict (#1607): header-only, no GPU
   add_executable(host_limits_test tests/platform/host_limits_test.cpp)
   target_include_directories(host_limits_test PRIVATE include)
@@ -743,6 +965,11 @@ if(STRATA_BUILD_TESTS)
   add_executable(numa_balancing_test tests/platform/numa_balancing_test.cpp)
   target_include_directories(numa_balancing_test PRIVATE include)
   add_test(NAME numa_balancing_test COMMAND numa_balancing_test)
+
+  # STRATA_ATTN_PRE75_PIPE: opt-in 0-ULP pre75 decode attention specialization, SMEM swizzle bank-conflict & equivalence test (no GPU)
+  add_executable(attn_pre75_pipe_test tests/core/attn_pre75_pipe_test.cpp)
+  target_include_directories(attn_pre75_pipe_test PRIVATE include)
+  add_test(NAME attn_pre75_pipe_test COMMAND attn_pre75_pipe_test)
 
   # #4431: a per-card answer (the arch of each stage of a mixed gfx11 + gfx12 split) is asked once per card (header-only, no GPU); --legacy is the process-wide form and must fail
   add_executable(per_device_flag_test tests/core/per_device_flag_test.cpp)
@@ -755,15 +982,28 @@ if(STRATA_BUILD_TESTS)
   add_executable(win_hip_risky_test tests/core/win_hip_risky_test.cpp)
   target_include_directories(win_hip_risky_test PRIVATE include)
   add_test(NAME win_hip_risky_test COMMAND win_hip_risky_test)
+  # STRATA_BATCH_WIDE_GROUPS / STRATA_BATCH_MTP_FUSED: policy, fixed-mask Pass-1 planner, QsaScoreRows chunking, and bit-exact commit models (header-only, no GPU)
+  add_executable(batch_wide_groups_test tests/core/batch_wide_groups_test.cpp)
+  target_include_directories(batch_wide_groups_test PRIVATE include)
+  add_test(NAME batch_wide_groups_test COMMAND batch_wide_groups_test)
   # PR 7310: when STRATA_PEER_AUTONOMOUS may run (adaptive overlap, sm_120, experts on both cards; header-only, no GPU)
   add_executable(peer_autonomous_policy_test tests/core/peer_autonomous_policy_test.cpp)
   target_include_directories(peer_autonomous_policy_test PRIVATE include)
   add_test(NAME peer_autonomous_policy_test COMMAND peer_autonomous_policy_test)
+  # Repeated loop passes under STRATA_ADAPT_FETCH publish activations unconditionally (header-only, no GPU)
+  add_executable(doorbell_res_test tests/core/doorbell_res_test.cpp)
+  target_include_directories(doorbell_res_test PRIVATE include)
+  add_test(NAME doorbell_res_test COMMAND doorbell_res_test)
   # #4733: an engine started at Low I/O priority goes back to Normal (Windows; else skips)
   add_executable(io_priority_test tests/platform/io_priority_test.cpp src/platform/io_priority.cpp)
   target_include_directories(io_priority_test PRIVATE include)
   add_test(NAME io_priority_test COMMAND io_priority_test)
   set_tests_properties(io_priority_test PROPERTIES SKIP_RETURN_CODE 77)
+  # STRATA_VERIFY_LAYER_AR + STRATA_BATCH_U70 schedule, PLE guard, bkey/staleness, PDL & 0-ULP ring simulator (header-only, no GPU)
+  add_executable(layer_ar_and_batch_u70_test tests/core/layer_ar_and_batch_u70_test.cpp)
+  target_include_directories(layer_ar_and_batch_u70_test PRIVATE include)
+  target_link_libraries(layer_ar_and_batch_u70_test PRIVATE Threads::Threads)
+  add_test(NAME layer_ar_and_batch_u70_test COMMAND layer_ar_and_batch_u70_test)
   # the live VRAM pressure guard of the elastic expert / K/V pool: the policy (shed, reclaim, hysteresis) and the throttle with a made-up card and clock (no GPU)
   add_executable(vram_guard_test tests/platform/vram_guard_test.cpp src/platform/vram_guard.cpp)
   target_include_directories(vram_guard_test PRIVATE include)
@@ -783,6 +1023,14 @@ target_link_libraries(strata-plan PRIVATE strata_plan)
 # ---- strata_core (GPU runtime) ---------------------------------------------
 # Only built when a GPU backend is on, so the Phase 1 targets keep working without a toolkit.
 strata_gpu_engine()
+if(TARGET strata_kernels)
+  strata_configure_moe_provider()
+endif()
+
+if(STRATA_ENABLE_CUDA AND NOT STRATA_ENABLE_HIP AND NOT STRATA_HIP_GFX906 AND TARGET strata_engine)
+  add_executable(t2_stale_x_fixture EXCLUDE_FROM_ALL tests/core/t2_stale_x_fixture.cpp)
+  target_link_libraries(t2_stale_x_fixture PRIVATE strata_engine)
+endif()
 
 strata_cpu_kernels()
 
@@ -950,6 +1198,15 @@ if(STRATA_NATIVE_EXPERTS)
         set_tests_properties(native_expert_parity_new_${_g}_${_d} PROPERTIES TIMEOUT 300)
       endforeach()
     endforeach()
+    # ISTA-DASLab's GSQ-RCO Qwen4-35B-A3B GGUFs at their shape (n_embd 2048, expert FF 512): every gate/up type they use
+    # (IQ1_S natively: -- opt-in tools/qwen4_split_gguf.py --iq1s-as-iq1m writes it as IQ1_M for an engine without it) with every IQ down type they use
+    foreach(_g iq1_s iq1_m iq2_xxs iq2_xs iq2_s iq3_xxs iq3_s)
+      foreach(_d iq2_xxs iq2_xs iq2_s iq3_xxs iq3_s)
+        add_test(NAME native_expert_parity_q4ista_${_g}_${_d} COMMAND native_expert_parity --synthetic ${_g}/${_d})
+        set_tests_properties(native_expert_parity_q4ista_${_g}_${_d} PROPERTIES TIMEOUT 300
+                             ENVIRONMENT "Q4KQ_PARITY_EMBD=2048;Q4KQ_PARITY_FF=512")
+      endforeach()
+    endforeach()
     add_executable(native_dense_types_parity src/kernels/native_dense_types_parity.cpp)
     target_include_directories(native_dense_types_parity PRIVATE ${_strata_gpu_include_directories})
     target_link_libraries(native_dense_types_parity PRIVATE strata_kernels strata_kernels_cpu ${_strata_gpu_runtime_target})
@@ -983,6 +1240,12 @@ strata_cpu_tests()
 
 # the shared multi-GPU layer (P0: the probe, the planner, the transports; no engine calls it yet)
 strata_mgpu()
+
+# expert-parallel dispatch, one copy per destination card (STRATA_UNIEP_MULTICAST, opt-in): its tests and kernels
+strata_comm()
+
+# the hybrid cache translator between Qwen hybrid models (.strata-bridge sidecars): a library and its tests, opt-in
+strata_bridge()
 
 # CUDA release kernels must not spill or keep a per-thread array in local memory: every access there is a round trip
 # to device memory in the hottest loops the engine has, and nothing on the build machine says so without -Xptxas -v
@@ -1095,6 +1358,13 @@ if((STRATA_BUILD_INKLING AND STRATA_BUILD_INKLING2) AND EXISTS "${CMAKE_CURRENT_
   add_subdirectory(src/inkling2)
 endif()
 
+# ---- NemoChonk pack libraries (.strata v1.2/v3.1 loader, verifier, tiers, DMTP-5, EP planner; CPU sim or GPU) ----
+# OFF in the root build; the runtime itself is src/nemochonk (STRATA_BUILD_NEMOCHONK below).
+option(STRATA_BUILD_NEMOCHONK_PACK "Build the NemoChonk pack libraries + strata-nemochonk-pack + CTest suite" OFF)
+if(STRATA_BUILD_NEMOCHONK_PACK AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/nemochonk/pack/CMakeLists.txt")
+  add_subdirectory(src/nemochonk/pack ncpack)
+endif()
+
 # What this configure registered, so a missing capability is a stated skip (tools/check prints this line too).
 if(STRATA_BUILD_TESTS)
   set(_strata_test_kinds "cpu")
@@ -1111,4 +1381,32 @@ if(STRATA_BUILD_TESTS)
   message(STATUS "strata tests: ON - ${_strata_test_kinds}")
 else()
   message(STATUS "strata tests: OFF (STRATA_BUILD_TESTS=OFF)")
+endif()
+
+if(STRATA_BUILD_TESTS)
+  find_package(Threads REQUIRED)
+  add_executable(moe_provider_test tests/moe_provider_test.cpp)
+  target_include_directories(moe_provider_test PRIVATE include)
+  target_compile_features(moe_provider_test PRIVATE cxx_std_17)
+  add_test(NAME moe_provider_test COMMAND moe_provider_test)
+  add_executable(runtime_policy_test tests/runtime_policy_test.cpp tests/policy_headers.cpp)
+  target_include_directories(runtime_policy_test PRIVATE include)
+  target_compile_features(runtime_policy_test PRIVATE cxx_std_20)
+  target_link_libraries(runtime_policy_test PRIVATE Threads::Threads)
+  if(MSVC)
+    target_compile_options(runtime_policy_test PRIVATE /UNDEBUG)
+  else()
+    target_compile_options(runtime_policy_test PRIVATE -UNDEBUG)
+  endif()
+  add_test(NAME runtime_policy_test COMMAND runtime_policy_test)
+endif()
+
+# ---- strata-nemochonk: Mistral 5 NemoChonk-Nano-95B / Flash-422B native engine (src/nemochonk, CUDA + AVX2) ----
+# OFF by default so existing CI presets stay unchanged; zero llama.cpp / zero GGML dependencies.
+option(STRATA_BUILD_NEMOCHONK "Build strata-nemochonk: Mistral 5 NemoChonk native CUDA+AVX2 engine" OFF)
+if(STRATA_BUILD_NEMOCHONK AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/nemochonk/CMakeLists.txt")
+  if(NOT STRATA_ENABLE_CUDA OR STRATA_HIP_GFX906)
+    message(FATAL_ERROR "STRATA_BUILD_NEMOCHONK requires native NVIDIA CUDA (STRATA_ENABLE_CUDA=ON and STRATA_HIP_GFX906=OFF)")
+  endif()
+  add_subdirectory(src/nemochonk nemochonk)
 endif()

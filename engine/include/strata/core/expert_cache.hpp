@@ -148,6 +148,8 @@ public:
     bool grow(int64_t want_bytes, std::string& err);
     /// The number of leading slots that fit wholly inside the first `bytes` bytes.
     int64_t slots_within(int64_t bytes) const;
+    /// Exact `slots()` that `shrink(keep_bytes)` would leave (segment-aligned), without mutating the cache.
+    int64_t slots_after_shrink(int64_t keep_bytes) const;
     /// The bytes the first `n` slots span.
     int64_t bytes_of(int64_t n) const { return slot_end(n < 0 ? 0 : n > slots_ ? slots_ : n); }
 
@@ -165,6 +167,15 @@ public:
         residency_[(size_t) layer * n_expert_ + new_expert] = old;
         old = kNotResident;
     }
+#if defined(STRATA_HAVE_Q4S)
+    /// Publish a cross-layer replacement after its slot copy has completed (used when Q4S variable-size victims
+    /// must be chosen from another layer whose slot capacity >= candidate blob bytes).
+    void replace_any(int64_t old_layer, int32_t old_expert, int64_t new_layer, int32_t new_expert) {
+        auto& old = residency_[(size_t) old_layer * n_expert_ + old_expert];
+        residency_[(size_t) new_layer * n_expert_ + new_expert] = old;
+        old = kNotResident;
+    }
+#endif
 
     /// **R4.2g: GIVE EACH LAYER ITS OWN SLOTS.  ROUND 328 MEASURED WHY THE GLOBAL FORM CANNOT WORK.**
     ///
@@ -200,6 +211,11 @@ public:
     /// orders it.  Returns false if the indices are out of range rather than reading past the arena.
     /// `bytes` (plan v0.3 P6): the blob's own size when it is smaller than the slot (a native pack); 0 = the slot.
     bool fill_slot(int32_t slot, const uint8_t* host_blob, void* stream, std::string& err, int64_t bytes = 0);
+#if defined(STRATA_HAVE_Q4S)
+    /// Asynchronous multi-part copy on `stream` (mirrors `fill_slot_queued_parts`): each `parts[i].n` bytes at
+    /// `parts[i].p` land at byte `parts[i].at` of `slot`. Checks `slot_capacity(slot) >= max_end`.
+    bool fill_slot_parts(int32_t slot, const BlobPart* parts, int n, void* stream, std::string& err);
+#endif
 
     /// **THE SAME COPY, BUT BLOCKING, AND THE PROFILE FILL NEEDS IT.**  `fill_slot` is asynchronous because on
     /// the token path the fill and the kernel that reads it are ordered by one stream and waiting would be a
@@ -268,6 +284,9 @@ private:
     std::vector<int64_t> seg_size_;     ///< #533: each segment's size (the last one may be shorter)
     int64_t mapped_segs_ = 0;           ///< #533: segments [0, mapped_segs_) are backed
     std::unique_ptr<VmmRange> vmm_;    ///< the arena's range when it is in VMM (set_vmm)
+#if defined(_WIN32)
+    std::shared_ptr<class SyclFixedExpertArena> sycl_fixed_arena_;
+#endif
     std::vector<int32_t> residency_;   ///< [n_layers * n_expert] -> slot or kNotResident
     int64_t slots_ = 0;
     int64_t n_layers_ = 0;

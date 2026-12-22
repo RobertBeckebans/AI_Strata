@@ -53,6 +53,10 @@ int main() {
         std::printf("q8_unroll_parity: the kernel is built for sm_70 / sm_86 only, skipped\n");
         return 77;
     }
+    if (!K::native_mmvq_set_q8_unroll(1)) {
+        std::printf("q8_unroll_parity: this binary has no code of the kernel for the card (or STRATA_TSUM is set), skipped\n");
+        return 77;
+    }
     struct S { int in, out; } shapes[] = {{2048, 8192}, {4096, 2048}, {2048, 512}, {2048, 1024}, {3072, 256}, {8192, 130}, {512, 2048}};
     cudaStream_t s;
     ck(cudaStreamCreate(&s), "stream");

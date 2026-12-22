@@ -6,9 +6,28 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <vector>
 
 namespace strata::core {
+
+/// Whether HIP virtual memory (hipMemMap / hipMemUnmap) is enabled for a device and host OS.
+/// Explicit STRATA_HIP_VMM=0 disables it everywhere; STRATA_HIP_VMM=1 opts in everywhere.
+/// When unset/empty: disabled by default on Windows HIP (WDDM silent corruption on gfx1201) and
+/// on Linux gfx103x (RX 6000 / RDNA2, ROCm hipMemUnmap->hipMemMap UTCL2 fault, #7884).
+inline bool hip_vmm_enabled(const char* gcn_arch, bool linux_host, bool win_host, const char* env) noexcept {
+    if (env != nullptr && env[0] != '\0') {
+        if (env[0] == '0') return false;
+        if (env[0] == '1') return true;
+    }
+    if (win_host) return false;
+    if (linux_host && gcn_arch != nullptr && std::strncmp(gcn_arch, "gfx103", 6) == 0) return false;
+    return true;
+}
+
+inline bool hip_vmm_enabled_for_arch(const char* gcn_arch, bool linux_host, const char* env) noexcept {
+    return hip_vmm_enabled(gcn_arch, linux_host, false, env);
+}
 
 /// A physical chunk: the driver's allocation handle (CUmemGenericAllocationHandle); 0 = none.
 using VmmChunk = unsigned long long;
@@ -42,8 +61,6 @@ public:
     template <class Take> bool map_range(int64_t lo, int64_t hi, Take take);
     /// Unmaps chunk i and hands back its physical chunk (0 when it was not mapped).
     VmmChunk unmap(int64_t i);
-    /// The physical chunk mapped at chunk i (0 when none); it stays mapped here.
-    VmmChunk handle(int64_t i) const { return mapped(i) ? h_[(std::size_t) i] : 0; }
 
 private:
     bool map_one(int64_t i, VmmChunk h);

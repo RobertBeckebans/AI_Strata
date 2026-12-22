@@ -215,7 +215,8 @@ known failing automatic tool-call case.
 Rebuild the engine
 ------------------
 Requires Visual Studio 2022 C++ Build Tools, CMake and Ninja.
-The validated private ROCm SDK is 10.2.0a20260930 under .rocm-win.
+The validated private ROCm SDK is 10.2.0a20260930. The build looks in
+.rocm-win first and then in terminal\.rocm-win.
 The system ROCm 6.4 installation could not build this fork.
   BUILD-STRATA-R9700.cmd
 STRATA_VCVARS can select another vcvars64.bat. STRATA_ROCM_ROOT can select

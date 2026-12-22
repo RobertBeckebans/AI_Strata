@@ -428,6 +428,19 @@ class Validation(FakeRoot):
         self.assertRejected("strata_benchmark", {"max_tokens": 100000}, "between")
         self.assertRejected("strata_stop", {"force": "yes"}, "true or false")
 
+    def test_the_id_of_a_custom_build_with_a_long_name_is_accepted(self):
+        """#7624: setup writes `swift-custom-<40-character slug>` (53 characters) and the tools capped an installed model's id at 49, so strata_remove,
+        strata_start and strata_logs could never name it.  The core's own rule (strata_control/models.py MODEL_ID) allows 128."""
+        long_id = "swift-custom-qwen3-8-flash-next-gsq-rco-abliterated-i"
+        self.assertEqual(len(long_id), 53)
+        tools = {t["name"]: t for t in M.tool_defs({}, {}, [])}
+        for name in ("strata_remove", "strata_start", "strata_logs"):
+            M.check_schema(tools[name]["inputSchema"], {"model": long_id})
+        with self.assertRaises(M.ToolError):
+            M.check_schema(tools["strata_remove"]["inputSchema"], {"model": "a" * 129})
+        with self.assertRaises(M.ToolError):
+            M.check_schema(tools["strata_remove"]["inputSchema"], {"model": "../x"})
+
     def test_engine_log_outside_is_not_read(self):
         self.write_config("q2_0", log=str(Path(self.tmp.name).parent / "elsewhere.log"))
         res, err = self.call("strata_logs", {"source": "engine", "model": "q2_0"})
@@ -569,6 +582,47 @@ class Install(FakeRoot):
         res, err = self.call("strata_install", {"model": "Q2_0", "confirm": True})
         self.assertTrue(err)
         self.assertIsNone(self.strata.install_job())
+
+
+# ------------------------------------------------------------------------------------------------ install result records
+class InstallJobResult(unittest.TestCase):
+    def test_a_completed_install_result_wins_over_a_reused_pid_but_live_jobs_stay_running(self):
+        with tempfile.TemporaryDirectory() as directory:
+            strata = M.Strata(directory)
+            record = {"job": "job-1", "pid": 1967, "ident": "pid", "model": "Q2_0", "log": ""}
+            strata.save_state("install", record)
+            strata.save_state("install-result", {"job": "job-1", "exit_code": 0, "ended": "2026-11-30 12:00:00"})
+            # Simulate the old macOS liveness test: the recorded PID now belongs to
+            # another process, so pid-only identity says it is still alive.
+            with mock.patch.object(M, "proc_alive", return_value=True) as alive:
+                finished = strata.install_job()
+            self.assertFalse(finished["running"])
+            self.assertEqual(finished["result"], "installed")
+            self.assertEqual(finished["exit_code"], 0)
+            alive.assert_not_called()
+
+            with mock.patch.object(M, "proc_alive", return_value=True), \
+                 mock.patch.object(M, "proc_tree_snapshot", return_value=[]), \
+                 mock.patch.object(M.os, "killpg", create=True) as kill_group, \
+                 mock.patch.object(M, "proc_kill_tree") as kill_tree, \
+                 mock.patch.object(M, "wait_gone"):
+                result = M.Tools(strata).strata_install(cancel=True)
+            self.assertEqual(result["summary"], "no install is running")
+            kill_group.assert_not_called()
+            kill_tree.assert_not_called()
+
+            strata.save_state("install-result", {"job": "another-job", "exit_code": 0})
+            with mock.patch.object(M, "proc_alive", return_value=True):
+                running = strata.install_job()
+            self.assertTrue(running["running"])
+            self.assertEqual(running["result"], "running")
+
+            strata.save_state("install-result", {"job": "job-1", "exit_code": 1})
+            with mock.patch.object(M, "proc_alive", return_value=True):
+                failed = strata.install_job()
+            self.assertFalse(failed["running"])
+            self.assertEqual(failed["result"], "failed")
+            self.assertEqual(failed["exit_code"], 1)
 
 
 # ------------------------------------------------------------------------------------------------ start / stop / status
@@ -964,7 +1018,7 @@ class MacCatalog(unittest.TestCase):
         s, hw = self.hw(32)
         with self.ling32_released(True), self.qwen4_released(False):
             fams = s.model_table(hw)
-        self.assertEqual([f["family"] for f in fams], ["qwen", "unsloth", "gyro", "hy4-flash", "inkling-2-mini", "ling-3.2-air"],
+        self.assertEqual([f["family"] for f in fams], ["qwen", "unsloth", "gyro", "hy4-flash", "nemochonk", "inkling-2-mini", "ling-3.2-air"],
                          "Unsloth's sets since round 0214 (the app repacks them), no Swift or NVFP4 on a Mac; Gyro after the regular sizes; Hy4-Flash, Inkling-2-Mini and (released in 0.2.25) Ling-3.2-Air when offered")
         self.assertEqual([x["model"] for x in fams[-1]["sizes"]], ["SQ-96"])
         by = {x["model"]: x for x in fams[0]["sizes"]}
@@ -984,7 +1038,7 @@ class MacCatalog(unittest.TestCase):
         s, hw = self.hw(128)
         with self.ling32_released(True), self.qwen4_released(False):
             table_128 = s.model_table(hw)
-        fits = {x["model"]: x["on_this_pc"] for f in table_128 if f["family"] not in ("hy4-flash", "inkling-2-mini", "ling-3.2-air") for x in f["sizes"]}
+        fits = {x["model"]: x["on_this_pc"] for f in table_128 if f["family"] not in ("hy4-flash", "inkling-2-mini", "ling-3.2-air", "nemochonk") for x in f["sizes"]}
         from strata_control import mac_fit
         for m, v in fits.items():                       # the 128 GB Mac keeps ~96 GB resident: UD-Q5_K_XL and UD-Q6_K_XL (104 / 115 GB to map) stream, said not refused
             self.assertEqual(v == "fits", not mac_fit.streams(m, 128.0), m)
@@ -999,12 +1053,12 @@ class MacCatalog(unittest.TestCase):
     def test_the_model_list_is_without_ling_while_it_is_unreleased(self):
         s, hw = self.hw(32)
         with self.ling32_released(False), self.qwen4_released(False):
-            self.assertEqual([f["family"] for f in s.model_table(hw)], ["qwen", "unsloth", "gyro", "hy4-flash", "inkling-2-mini"])
+            self.assertEqual([f["family"] for f in s.model_table(hw)], ["qwen", "unsloth", "gyro", "hy4-flash", "nemochonk", "inkling-2-mini"])
 
     def test_the_model_list_ends_with_qwen4_when_it_is_released(self):          # 0.2.26: Qwen4-35B-A3B is released (data/qwen4-sources.json)
         s, hw = self.hw(32)
         with self.ling32_released(True), self.qwen4_released(True):
-            self.assertEqual([f["family"] for f in s.model_table(hw)], ["qwen", "unsloth", "gyro", "hy4-flash", "inkling-2-mini", "ling-3.2-air", "qwen4-35b-a3b"])
+            self.assertEqual([f["family"] for f in s.model_table(hw)], ["qwen", "unsloth", "gyro", "hy4-flash", "nemochonk", "inkling-2-mini", "ling-3.2-air", "qwen4-35b-a3b"])
         with self.ling32_released(True), self.qwen4_released(False):
             self.assertNotIn("qwen4-35b-a3b", [f["family"] for f in s.model_table(hw)])
 

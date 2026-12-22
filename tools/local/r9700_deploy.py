@@ -82,7 +82,6 @@ def write_manifest(output: Path, commit: str) -> None:
                 digest = hashlib.file_digest(stream, 'sha256').hexdigest()
             files.append({'path': relative.as_posix(), 'bytes': path.stat().st_size, 'sha256': digest})
     manifest = {'schema_version': 1, 'source_commit': commit,
-                'source_patch': 'Windows macro collision: far renamed to far_chunks in generate.cpp',
                 'platform': 'windows-x64', 'gpu': 'gfx1201', 'files': files}
     if (output / 'bin/cuda/BUILD.json').is_file():
         manifest.update(backends=['hip', 'cuda'], cuda_build='bin/cuda/BUILD.json')

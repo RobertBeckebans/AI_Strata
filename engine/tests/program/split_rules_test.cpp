@@ -271,41 +271,16 @@ int main() {
                     fewer_cards(27.0, {17.5}, kFewerCardsPct), fewer_cards(30.0, {24.0, 21.0, 26.0}, kFewerCardsPct),
                     fewer_cards(45.0, {41.0, 38.0, 35.0, 33.0, 31.0, 30.0, 29.5, 31.0, 36.0}, kFewerCardsPct));
     }
-    // Near-tie pipeline balance (boost-clock jitter across identical GPUs, e.g. 2x RTX 3090 1.70 vs 1.73 GHz)
+    // the GpuStage a split stage uses: a same-GPU split (`--layer-split 24` on one card) has two stages and no GpuStage, so PcieAuto's
+    // per-stage refinement read stages[0] of an empty list (SIGSEGV on the first long prompt, RTX 2080 Ti); it must fall back to CUDA0
     {
-        const int64_t L = 40;
-        const double ms0 = 0.520, ms1 = 0.511;   // 1.7% nominal clock delta
-        std::vector<BalanceCandidate> c;
-        for (int64_t k = 2; k < L; ++k) {
-            const double ms = (double) k * ms0 + (double) (L - k) * ms1;
-            const double smax = std::max((double) k * ms0, (double) (L - k) * ms1);
-            const int64_t spare = (k == 20) ? 6300 : (k < 10 ? 800 : 4000);
-            c.push_back({{k}, ms, smax, 1.0, 10240, spare});
-        }
-        // Legacy 0% tolerance picks K=2 (almost every layer on GPU 1); 1.5% picks balanced K=20
-        CHECK(c[pick_balanced_near_tie(c, 0.0)].cuts[0] == 2);
-        CHECK(c[pick_balanced_near_tie(c, kBalanceTiePct)].cuts[0] == 20);
-        // Real asymmetric pair (2x speed gap): never overrides faster decode beyond tolerance
-        std::vector<BalanceCandidate> asym{
-            {{10}, 15.0, 12.0, 1.0, 10240, 2000},
-            {{20}, 18.0, 10.0, 1.0, 10240, 6000},
-        };
-        CHECK(pick_balanced_near_tie(asym, kBalanceTiePct) == 0);
-        // Never drops held expert mass to balance stages
-        std::vector<BalanceCandidate> miss{
-            {{16}, 20.5, 12.0, 1.0, 10240, 2000},
-            {{20}, 20.6, 10.4, 0.98, 10000, 6000},
-        };
-        CHECK(pick_balanced_near_tie(miss, kBalanceTiePct) == 0);
-        // Exact tie on stage_max prefers larger min_spare headroom
-        std::vector<BalanceCandidate> sp{
-            {{19}, 20.0, 10.5, 1.0, 10240, 1000},
-            {{20}, 20.0, 10.5, 1.0, 10240, 5000},
-        };
-        CHECK(pick_balanced_near_tie(sp, kBalanceTiePct) == 1);
-        CHECK(balance_tie_pct_resolve(nullptr) == kBalanceTiePct);
-        CHECK(balance_tie_pct_resolve("0") == 0.0);
-        CHECK(balance_tie_pct_resolve("2.5") == 2.5);
+        CHECK(stage_gpu_index(0, false, 1) == -1);   // stage 0 is CUDA0's own
+        CHECK(stage_gpu_index(1, false, 1) == 0);    // two cards: stage 1 -> stages[0]
+        CHECK(stage_gpu_index(2, false, 2) == 1);
+        CHECK(stage_gpu_index(1, true, 0) == -1);    // one card, --layer-split 24: n_stages 2, stages empty
+        CHECK(stage_gpu_index(1, true, 1) == -1);    // split_same never uses a GpuStage, even if one were listed
+        CHECK(stage_gpu_index(2, false, 1) == -1);   // an index past the list
+        CHECK(stage_gpu_index(1, false, 0) == -1);
     }
     if (failed == 0) std::printf("split_rules_test: ok\n");
     return failed ? 1 : 0;

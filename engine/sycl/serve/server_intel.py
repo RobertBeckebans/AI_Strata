@@ -5,7 +5,9 @@
 Every argument is serve/server.py's.  Nothing in serve/ is edited (the SYCL port keeps out of the shared files so
 upstream merges stay clean); this wrapper adds, at run time:
 
-  - the Monitor tab's GPU readings on an Intel Arc (sycl/serve/xe_telemetry.py) (also on a PC with an NVIDIA card: the engine runs on the Intel one);
+  - the Monitor tab's GPU readings on an Intel Arc: the xe driver's files on Linux (sycl/serve/xe_telemetry.py),
+    Level Zero sysman on Windows (sycl/serve/xe_telemetry_win.py) (also on a PC with an NVIDIA card: the engine runs
+    on the Intel one);
   - a model menu in the web app's header, for a host that swaps models on one GPU: the config names the RPC that
     does the swap as "model_switcher" (it takes {"mode": m} and answers {"mode", "up", "starting", "choices",
     "urls"}); the menu offers the models served on this server's port.  Without that key nothing changes;
@@ -18,6 +20,7 @@ from __future__ import annotations
 
 import collections
 import json
+import os
 import sys
 import time
 import urllib.parse
@@ -33,15 +36,23 @@ sys.path.insert(0, str(HERE))
 import serve.server as S  # noqa: E402
 import serve.telemetry as T  # noqa: E402
 from xe_telemetry import _XeGpu  # noqa: E402
+from xe_telemetry_win import _XeWin  # noqa: E402
 
 
 def install_xe_reader():
     """telemetry.gpu_reader -> the xe reader whenever an Intel Arc is there.  #2001: this server runs the SYCL engine,
     so the cards it reports are the Intel ones; before, an NVIDIA card in the same PC answered first and the Monitor
-    (and the benchmark report, which takes the card's name from it) showed the GeForce the engine never used."""
+    (and the benchmark report, which takes the card's name from it) showed the GeForce the engine never used.
+
+    Windows has no xe sysfs, so there the readings come from Level Zero sysman (load, VRAM, temperature, power and
+    the PCIe link).  When sysman answers nothing (no loader, no card) the old path stays: no readings, the card's
+    name from the registry."""
     orig = T.gpu_reader
 
     def gpu_reader(index=0, amd=False):
+        if os.name == "nt":
+            win = _XeWin(index)
+            return win if win.ok() else _XeGpu(index)
         xe = _XeGpu(index)
         return xe if xe.ok() else orig(index, amd)
 
@@ -329,8 +340,18 @@ def top_logprobs(req: dict):
 def install_two_card_spec():
     """engine_args -> the config's --spec 2 on exactly two Arc B-series cards (strata_control/intel_spec.py), at every start: a
     config written before (by an older setup, or by the launcher) gets what a new setup run would write.  The person's own
-    --spec ("user_args", or a value other than setup's 4) is never touched; one plain line says what changed."""
+    --spec ("user_args", or a value other than setup's 4) is never touched; one plain line says what changed.
+    Also wraps layer_split_of so --expert-parallel-device (#3273) does not trigger an automatic --layer-split."""
     from strata_control import intel_spec
+    base_split = getattr(S, "_strata_base_layer_split_of", S.layer_split_of)
+    S._strata_base_layer_split_of = base_split
+
+    def layer_split_of(cfg):
+        if "--expert-parallel-device" in (cfg.get("args") or ()) or "--expert-parallel-device" in (cfg.get("user_args") or ()):
+            return False
+        return base_split(cfg)
+
+    S.layer_split_of = layer_split_of
     original = S.engine_args
 
     def engine_args(cfg, exe=None, *, announce=True):      # the base signature (serve/server.py engine_args): start calls it with exe, the budget check with announce=False
